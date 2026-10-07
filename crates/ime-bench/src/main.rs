@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ime_bench::collector::LatencyCollector;
+use ime_bench::dictbench;
 use ime_bench::fixture;
 use ime_bench::gate;
 use ime_bench::report;
@@ -122,6 +123,9 @@ fn cmd_run(flags: &Flags) -> Result<ExitCode, Box<dyn Error>> {
         let stats = match spec.name {
             "placeholder_engine_key" => measure_engine(samples, inject_us),
             "latency_collector_overhead" => measure_collector(samples),
+            "dict_mmap_open" => dictbench::measure_open(samples),
+            "dict_query_cold" => dictbench::measure_query(samples, dictbench::Pass::Cold),
+            "dict_query_warm" => dictbench::measure_query(samples, dictbench::Pass::Warm),
             other => return Err(format!("场景 {other} 还没有对应的测量代码").into()),
         }
         .ok_or_else(|| format!("场景 {name} 没有采到样本"))?;
@@ -137,10 +141,22 @@ fn cmd_run(flags: &Flags) -> Result<ExitCode, Box<dyn Error>> {
         host: report::collect_host_info(),
         stats,
         red_lines: spec.red_lines,
-        notes: if inject_us == 0 {
-            format!("占位工作负载，无故障注入，reps={reps}")
-        } else {
-            format!("人为注入 sleep: inject_sleep_us={inject_us}, reps={reps}")
+        notes: {
+            let workload = if spec.name.starts_with("dict_") {
+                if dictbench::dict_ready() {
+                    format!("词库 mmap 场景，词库 {}", dictbench::dict_path().display())
+                } else {
+                    format!(
+                        "词库 mmap 场景，但 {} 不存在（先跑 scripts/fetch-rime-ice.sh 与 ime-dict-tool build）",
+                        dictbench::dict_path().display()
+                    )
+                }
+            } else if inject_us == 0 {
+                "占位工作负载，无故障注入".to_string()
+            } else {
+                format!("人为注入 sleep: inject_sleep_us={inject_us}")
+            };
+            format!("{workload}, reps={reps}")
         },
     };
 

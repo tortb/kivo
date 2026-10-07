@@ -4,3 +4,5 @@
 *.pidb
 *.trace
 .DS_Store
+/build/
+/third_party/

@@ -32,19 +32,25 @@ if command -v taskset >/dev/null 2>&1; then
 fi
 
 echo "== 架构守卫（总 Spec 0.3：ime-core 不得依赖显示/协议/GUI crate）=="
-# ime-core 的 [dependencies] 段必须为空。
-CORE_DEPS=$(awk '/^\[dependencies\]/{f=1;next} /^\[/{f=0} f' crates/ime-core/Cargo.toml | grep -vE '^[[:space:]]*(#|$)' || true)
-if [[ -n "$CORE_DEPS" ]]; then
-  echo "✗ ime-core 引入了依赖，违反「不依赖任何显示/协议/GUI crate」:"
-  echo "$CORE_DEPS"
+# 0.3 的原话是「不依赖任何显示/协议/GUI crate」，而不是「零依赖」——
+# 阶段 2 起 ime-core 需要 mmap 读取词库二进制（0.3 明确预期到 mmap 场景）。
+# 因此这里用黑名单精确执行 Spec 的约束，而不是禁止一切依赖。
+CORE_DEPS=$(awk '/^\[dependencies\]/{f=1;next} /^\[/{f=0} f' crates/ime-core/Cargo.toml | grep -vE '^[[:space:]]*(#|$)')
+BANNED='wayland|gtk|qt|iced|slint|cosmic|tiny-skia|cairo|skia|x11|xlib|xkb|smithay|surfman|wgpu|winit|orbital|tauri|dirs|font'
+if printf '%s\n' "$CORE_DEPS" | grep -qiE "$BANNED"; then
+  echo "✗ ime-core 依赖了显示/协议/GUI crate，违反总 Spec 0.3:"
+  printf '%s\n' "$CORE_DEPS" | grep -iE "$BANNED"
   exit 1
 fi
-# ime-core 不得出现 unsafe 代码块。
-if grep -rn --include='*.rs' -E '^\s*(pub )?unsafe ' crates/ime-core/src; then
-  echo "✗ ime-core 出现 unsafe 代码（0.3 要求 forbid）"
+# unsafe 策略（总 Spec 0.3 + docs/phase-2.md §4）：全仓禁 unsafe，
+# 唯一例外是 mmap 的封装点 crates/ime-core/src/mmap.rs。
+UNSAFE_HITS=$(grep -rln --include='*.rs' -E '^\s*(pub )?unsafe |[^f]unsafe \{' crates/ime-core/src || true)
+if [[ -n "$UNSAFE_HITS" && "$UNSAFE_HITS" != "crates/ime-core/src/mmap.rs" ]]; then
+  echo "✗ ime-core 的 unsafe 出现在 mmap 封装点之外:"
+  printf '%s\n' "$UNSAFE_HITS"
   exit 1
 fi
-echo "✓ ime-core 保持零依赖、无 unsafe"
+echo "✓ ime-core 无显示/协议/GUI 依赖；unsafe 只在 mmap.rs 一个文件内"
 
 step "cargo fmt --check" cargo fmt --all -- --check
 step "cargo clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
@@ -56,10 +62,21 @@ fi
 
 echo
 echo "== 延迟分布采集与红线门禁 =="
-for scenario in placeholder_engine_key latency_collector_overhead; do
+# 词库场景需要离线构建产物；缺文件时明确标为「未验证」，不伪造通过。
+DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
+SCENARIOS=(placeholder_engine_key latency_collector_overhead)
+if [[ -f "$DICT" ]]; then
+  SCENARIOS+=(dict_mmap_open dict_query_cold dict_query_warm)
+else
+  echo "! 未验证：$DICT 不存在，跳过 dict_* 三个场景"
+  echo "  （先 scripts/fetch-rime-ice.sh && cargo run -q -p ime-dict-tool -- build --report build/zh-rime-ice-report.txt）"
+fi
+for scenario in "${SCENARIOS[@]}"; do
   step "run $scenario" "${CPU_PIN[@]}" cargo run -q -p ime-bench -- run --scenario "$scenario"
 done
-step "gate 与基线对比" "${CPU_PIN[@]}" cargo run -q -p ime-bench -- gate
+for scenario in "${SCENARIOS[@]}"; do
+  step "gate $scenario" "${CPU_PIN[@]}" cargo run -q -p ime-bench -- gate --scenario "$scenario"
+done
 
 echo
 if [[ "$FAIL" -eq 0 ]]; then

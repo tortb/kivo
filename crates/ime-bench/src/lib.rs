@@ -13,6 +13,7 @@
 #![warn(missing_docs)]
 
 pub mod collector;
+pub mod dictbench;
 pub mod fixture;
 pub mod gate;
 pub mod report;

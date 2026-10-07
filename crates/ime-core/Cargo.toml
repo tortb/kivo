@@ -8,7 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+fst = "0.4.7"
+memmap2 = "0.9.11"
 # 故意留空：本 crate 不依赖任何显示、协议或 GUI crate（总 Spec 0.3）。
 
 [lints]
 workspace = true
+# 本 crate 的 unsafe 策略在 src/lib.rs（`deny`）与 src/mmap.rs（唯一 `allow`）里声明，
+# 因为 Cargo 不允许包级覆盖 workspace lints；理由见 docs/phase-2.md §2.5。

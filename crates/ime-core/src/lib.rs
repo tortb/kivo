@@ -1,10 +1,11 @@
-//! # ime-core —— 引擎接口层（阶段 1）
+//! # ime-core —— 引擎接口层与词库读取器
 //!
-//! 本 crate 只定义前端与引擎共享的接口类型与 [`ImeEngine`] trait。
-//! **不含任何拼音、词库、切分或搜索实现**（阶段 1 禁止项），实现自阶段 3 起进入。
+//! 阶段 1 交付了前端与引擎共享的接口类型与 [`ImeEngine`] trait；
+//! 阶段 2 追加了**音节表常量**（[`syllable`]）与**二进制词库只读加载器**（[`dict`]）。
+//! **仍不含任何拼音切分、搜索或候选生成逻辑**（那是阶段 3 的范围）。
 //!
-//! 每个字段的含义、单位与生命周期都写在对应的文档注释里，并在
-//! `docs/phase-1.md` 的「接口说明」一节汇总。
+//! 每个字段的含义、单位与生命周期都写在对应的文档注释里，并按阶段汇总在
+//! `docs/phase-1.md`、`docs/phase-2.md`。
 //!
 //! ## 热路径契约
 //!
@@ -17,17 +18,23 @@
 //!
 //! 类型本身设计成**内联固定容量**（[`InlineStr`]）正是为了满足上面的零分配要求。
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod buffer;
 pub mod candidate;
+pub mod dict;
 pub mod engine;
 pub mod input;
+mod mmap;
 pub mod output;
+pub mod syllable;
+pub mod syllable_table;
 
 pub use buffer::InlineStr;
 pub use candidate::{Candidate, CandidateKind, CandidatePage};
+pub use dict::Dict;
 pub use engine::ImeEngine;
 pub use input::{Arrow, BareModifier, Key, KeyEvent, Modifiers};
 pub use output::{EngineOutput, Preedit};
+pub use syllable::SylId;

@@ -16,11 +16,17 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-only"
-repository = "https://github.com/iDvel/rime-ice"
+# 本项目还没有远端仓库（CI 走本地 scripts/ci.sh），故不填 repository。
+# 词库上游地址记在 LICENSE_DECISION.md 与 ime_dict_tool::RIME_ICE_REPO，
+# 别把它写在这里——那会让人以为整个 workspace 属于 rime-ice。
 publish = false
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# 总 Spec 0.3 要求「forbid(unsafe_code) 为默认」，但 Cargo 不允许包级覆盖 workspace lints，
+# 而 mmap 的 unsafe 又必须存在（Spec 0.3 同一条明确允许）。
+# 做法：这里给一个不可协商的下限 deny，真正的 `#![forbid(unsafe_code)]` 写在每个 crate 的
+# 源码里；唯一例外是 ime-core，它声明 deny 并把 unsafe 关在 src/mmap.rs 一个模块内。
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]

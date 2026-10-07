@@ -59,6 +59,39 @@ pub const SCENARIOS: &[ScenarioSpec] = &[
         default_reps: 5,
         description: "占位引擎的单次按键处理（阶段 1 用于验证度量与门禁机制）",
     },
+    // ---- 阶段 2：词库 mmap 加载与查询 ----
+    // 下面三条里只有 `dict_query_warm` 用引擎红线：它是每次按键都会走的路径。
+    // 另两条是启动期一次性成本，Spec 没给数字，这里定的是**项目自订预算**，
+    // 理由与量级记录在 docs/phase-2.md §6，等用户确认。
+    ScenarioSpec {
+        name: "dict_mmap_open",
+        red_lines: RedLines {
+            p50_ns_max: 20_000_000,
+            p99_ns_max: 80_000_000,
+            min_samples: 10_000,
+        },
+        default_samples: 10_000,
+        default_reps: 5,
+        description: "Dict::open：mmap 映射 + header 解析 + 音节表核对（36 MiB 词库，启动一次性）",
+    },
+    ScenarioSpec {
+        name: "dict_query_cold",
+        red_lines: RedLines {
+            p50_ns_max: 1_000_000,
+            p99_ns_max: 5_000_000,
+            min_samples: 10_000,
+        },
+        default_samples: 10_000,
+        default_reps: 5,
+        description: "预热前：新映射第一轮扫 10000 个互不相同的键（含 minor fault）",
+    },
+    ScenarioSpec {
+        name: "dict_query_warm",
+        red_lines: RedLines::ENGINE_KEY,
+        default_samples: 20_000,
+        default_reps: 5,
+        description: "预热后：同一批键的第二轮查询（fst + 词条区随机访问），对应稳态按键",
+    },
     ScenarioSpec {
         name: "latency_collector_overhead",
         red_lines: RedLines {

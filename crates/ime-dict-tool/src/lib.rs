@@ -1,41 +1,47 @@
-//! # ime-dict-tool —— 词库工具链（骨架）
+//! # ime-dict-tool —— rime-ice YAML → `RIDX` 二进制词库（离线工具）
 //!
-//! 阶段 2 填充：`build`（YAML → 二进制）、`inspect`（按拼音查询做人工抽查）、
-//! 以及音节表常量模块。
+//! 阶段 2 交付。三个子命令（见 [`crate::main`]）：
 //!
-//! 本 crate 是**离线**工具，运行时不加载它，因此它可以使用任何解析类依赖；
-//! 但运行时侧（`ime-core`）绝不允许解析 YAML（总 Spec 阶段 2 禁止项）。
+//! * `build`：解析 YAML 词库 → 二进制，并打印清洗统计报告；
+//! * `verify`：离线全量校验（body CRC + 音节表 + 逐条记录扫描）；
+//! * `inspect`：按拼音 / 简拼 / 单字查询，打印命中词条，用于人工抽查。
+//!
+//! 本 crate **只在离线构建与人工抽查时运行**，输入法进程不链接它。
+//! 运行时解析 YAML 是总 Spec 阶段 2 的禁止项，因此 YAML 相关代码全部留在这里。
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
-/// 尚未实现，阶段 2 返回 `NotImplemented` 而不是假装成功。
-pub fn build(_input_dir: &str) -> BuildError {
-    BuildError::NotImplemented("阶段 2")
-}
+pub mod build;
+pub mod parse;
+pub mod report;
 
-/// 词库构建错误。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BuildError {
-    /// 功能尚未实现，附带计划实现的阶段。
-    NotImplemented(&'static str),
-}
+pub use build::{assemble, build, verify, write_out, BuildFail, Built, Discard};
+pub use parse::{DictSource, Head, ParseError};
+pub use report::render;
 
-impl std::fmt::Display for BuildError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotImplemented(phase) => write!(f, "词库构建尚未实现（{phase}）"),
-        }
-    }
-}
+/// rime-ice 词库来源（许可证见 `LICENSE_DECISION.md`，致谢见 `ime-settings`）。
+pub const RIME_ICE_REPO: &str = "https://github.com/iDvel/rime-ice";
 
-impl std::error::Error for BuildError {}
+/// 默认输入文件（不含 `tencent.dict.yaml`，理由见清洗规则 C1）。
+pub const DEFAULT_SOURCES: [&str; 5] = [
+    "base.dict.yaml",
+    "ext.dict.yaml",
+    "41448.dict.yaml",
+    "8105.dict.yaml",
+    "others.dict.yaml",
+];
+
+/// 默认输入目录（相对仓库根）。
+pub const DEFAULT_DICT_DIR: &str = "third_party/rime-ice/cn_dicts";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn skeleton_reports_not_implemented() {
-        assert_eq!(build("/tmp/none"), BuildError::NotImplemented("阶段 2"));
+    fn default_sources_exclude_the_pinyinless_dict() {
+        assert!(!DEFAULT_SOURCES.contains(&"tencent.dict.yaml"));
+        assert_eq!(DEFAULT_SOURCES.len(), 5);
     }
 }
