@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: fmt / clippy / test / 红线门禁
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 与本地 scripts/ci.sh 同一套门禁；--quick 跳过 criterion 绘图，只保留延迟红线检查。
+      - name: ci gates
+        run: bash scripts/ci.sh --quick
+
+      - name: 上传本次基准报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-results/current/

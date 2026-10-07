@@ -1,0 +1,15 @@
+[package]
+name = "ime-frontend-ibus"
+description = "IBus 前端：D-Bus engine，复用同一个 ime-core（覆盖 GNOME / KDE）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ime-core = { path = "../ime-core" }
+# 阶段 9 引入 ibus / zbus 等，选型理由见 docs/phase-9.md。
+
+[lints]
+workspace = true

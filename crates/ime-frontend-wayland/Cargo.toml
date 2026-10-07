@@ -1,0 +1,16 @@
+[package]
+name = "ime-frontend-wayland"
+description = "Wayland 前端：zwp_input_method_v2 状态机，与引擎同进程直调"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ime-core = { path = "../ime-core" }
+# 阶段 6 引入 wayland-client / wayland-protocols / calloop / xkbcommon，
+# 选型、许可证与维护状态在 docs/phase-6.md 说明。
+
+[lints]
+workspace = true

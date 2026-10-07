@@ -1,0 +1,14 @@
+[package]
+name = "ime-config"
+description = "配置结构、TOML 读写与版本迁移、热重载协议"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 阶段 8 引入 toml / serde，理由与许可证见 docs/phase-8.md。
+
+[lints]
+workspace = true

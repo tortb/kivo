@@ -1,0 +1,7 @@
+placeholder_engine_key       P50  3101.508µs | P90  3227.038µs | P99  4754.318µs | P999  5825.475µs | max   8591.960µs | n=20000 reps=3
+  host: Intel(R) Core(TM) i3-8100 CPU @ 3.60GHz / 1 cores / load 1.05 1.66 1.74 / commit unknown-commit
+  → bench-results/verification/injected/placeholder_engine_key.json
+FAIL placeholder_engine_key
+     ✗ P50 超绝对红线：3101.508µs ≥ 500.000µs
+     ✗ P99 超绝对红线：4754.318µs ≥ 2000.000µs
+     ✗ P99 相对基线劣化 90406.7%：5.253µs → 4754.318µs（上限 20%）

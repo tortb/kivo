@@ -1,0 +1,15 @@
+[package]
+name = "ime-ui"
+description = "候选窗渲染层：wl_shm + tiny-skia + cosmic-text，可被多个前端复用"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ime-core = { path = "../ime-core" }
+# 阶段 7 引入 tiny-skia / cosmic-text，选型理由与许可证见 docs/phase-7.md。
+
+[lints]
+workspace = true

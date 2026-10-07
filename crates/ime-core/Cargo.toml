@@ -1,0 +1,14 @@
+[package]
+name = "ime-core"
+description = "输入法引擎接口层：按键事件、输出结构与引擎 trait，不含显示/协议/GUI 依赖"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 故意留空：本 crate 不依赖任何显示、协议或 GUI crate（总 Spec 0.3）。
+
+[lints]
+workspace = true

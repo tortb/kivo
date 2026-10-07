@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ime-core",
+    "crates/ime-dict-tool",
+    "crates/ime-frontend-wayland",
+    "crates/ime-frontend-ibus",
+    "crates/ime-ui",
+    "crates/ime-config",
+    "crates/ime-settings",
+    "crates/ime-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+repository = "https://github.com/iDvel/rime-ice"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "warn"
+dbg_macro = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# 基准与延迟测量必须使用与发布版一致的优化等级。
+[profile.bench]
+opt-level = 3
+debug = 1
+
+[profile.release]
+opt-level = 3
+debug = 1

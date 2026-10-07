@@ -1,0 +1,174 @@
+   Compiling ime-settings v0.1.0 (/home/tortb/devlop/RustIme/crates/ime-settings)
+   Compiling ime-bench v0.1.0 (/home/tortb/devlop/RustIme/crates/ime-bench)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.84s
+     Running unittests src/lib.rs (target/debug/deps/ime_bench-766ab998d43d22db)
+
+running 21 tests
+test collector::tests::nearest_rank_on_known_distribution ... ok
+test collector::tests::empty_collector_yields_none ... ok
+test collector::tests::p99_is_dominated_by_a_single_spike ... ok
+test collector::tests::ring_buffer_overwrites_and_counts_drops ... ok
+test collector::tests::measure_returns_inner_value_and_records ... ok
+test fixture::tests::letters_are_consumed_and_build_a_page ... ok
+test fixture::tests::page_size_is_clamped_into_the_keyboard_reachable_range ... ok
+test fixture::tests::unknown_keys_and_releases_pass_through ... ok
+test gate::tests::every_registered_scenario_meets_the_sample_floor ... ok
+test gate::tests::injected_sleep_breaks_absolute_red_line ... ok
+test gate::tests::mismatched_scenario_is_caught ... ok
+test gate::tests::exactly_20_percent_regression_passes ... ok
+test gate::tests::regression_above_20_percent_fails ... ok
+test gate::tests::too_few_samples_is_rejected ... ok
+test gate::tests::missing_reports_are_reported_not_silently_passed ... ok
+test report::tests::json_roundtrip_is_lossless ... ok
+test report::tests::median_stats_damps_a_single_noisy_rep_but_keeps_the_worst_max ... ok
+test report::tests::render_has_fixed_percentile_fields ... ok
+test fixture::tests::backspace_and_reset_match_fresh_state ... ok
+test fixture::tests::injected_sleep_reaches_the_measured_latency ... ok
+test report::tests::host_info_is_populated_on_linux ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/main.rs (target/debug/deps/ime_bench-8f7e75d8b594793d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_config-5e97f06917415f4b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_core-6faa05da3459a3bf)
+
+running 18 tests
+test buffer::tests::capacity_is_never_exceeded ... ok
+test buffer::tests::set_str_replaces_content ... ok
+test buffer::tests::truncation_snaps_to_char_boundary ... ok
+test candidate::tests::long_candidate_is_truncated_not_dropped ... ok
+test candidate::tests::page_is_copy_and_stays_on_the_stack ... ok
+test candidate::tests::paging_metadata ... ok
+test candidate::tests::push_and_visible ... ok
+test engine::tests::trait_is_object_safe ... ok
+test input::tests::debug_formatting ... ok
+test input::tests::key_from_char ... ok
+test input::tests::modifiers_bitops ... ok
+test input::tests::shift_only_detection ... ok
+test input::tests::unknown_modifier_bits_are_dropped ... ok
+test output::tests::output_roundtrip_with_candidates ... ok
+test output::tests::oversized_preedit_is_refused ... ok
+test output::tests::passthrough_never_consumes ... ok
+test output::tests::preedit_caret_units ... ok
+test buffer::tests::invariant_utf8 ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_dict_tool-0aeea09b9c750d81)
+
+running 1 test
+test tests::skeleton_reports_not_implemented ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_dict_tool-1cebc65cc36a797f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_frontend_ibus-d49694430fae0e3f)
+
+running 1 test
+test tests::frontend_only_needs_core_interface ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_frontend_ibus-83098c5a98c75933)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_frontend_wayland-746ee6929b72cf15)
+
+running 1 test
+test tests::core_interface_is_reachable_from_frontend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_frontend_wayland-d8785059bce39a45)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_settings-62aa2b8ca1a0fa16)
+
+running 2 tests
+test tests::config_file_name_is_toml ... ok
+test tests::acknowledgements_credit_rime_ice_and_license ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_settings-37f8a2e8034a4c81)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_ui-dd3d34330e24eecb)
+
+running 1 test
+test tests::layout_request_carries_a_copyable_page ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_config
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_dict_tool
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_frontend_ibus
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_frontend_wayland
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_settings
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

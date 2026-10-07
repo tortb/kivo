@@ -1,0 +1,15 @@
+[package]
+name = "ime-settings"
+description = "配置 GUI 与托盘，独立进程；崩溃与输入完全无关"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ime-config = { path = "../ime-config" }
+# 阶段 8 在 iced 与 slint 之间选型并说明理由，见 docs/phase-8.md。
+
+[lints]
+workspace = true

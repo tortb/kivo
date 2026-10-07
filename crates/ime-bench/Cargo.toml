@@ -1,0 +1,27 @@
+[package]
+name = "ime-bench"
+description = "延迟分布采集器、基准报告与 CI 红线门禁"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ime-bench"
+path = "src/main.rs"
+
+[[bench]]
+name = "placeholder"
+harness = false
+
+[dependencies]
+ime-core = { path = "../ime-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+criterion = "0.5"
+
+[lints]
+workspace = true

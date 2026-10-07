@@ -1,0 +1,252 @@
+== 架构守卫（总 Spec 0.3：ime-core 不得依赖显示/协议/GUI crate）==
+✓ ime-core 保持零依赖、无 unsafe
+
+── cargo fmt --check ──────────────────────────────────────────────
+✓ cargo fmt --check
+
+── cargo clippy -D warnings ──────────────────────────────────────────────
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+✓ cargo clippy -D warnings
+
+── cargo test ──────────────────────────────────────────────
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running unittests src/lib.rs (target/debug/deps/ime_bench-766ab998d43d22db)
+
+running 21 tests
+test collector::tests::empty_collector_yields_none ... ok
+test collector::tests::nearest_rank_on_known_distribution ... ok
+test collector::tests::ring_buffer_overwrites_and_counts_drops ... ok
+test collector::tests::p99_is_dominated_by_a_single_spike ... ok
+test fixture::tests::letters_are_consumed_and_build_a_page ... ok
+test fixture::tests::page_size_is_clamped_into_the_keyboard_reachable_range ... ok
+test fixture::tests::unknown_keys_and_releases_pass_through ... ok
+test gate::tests::every_registered_scenario_meets_the_sample_floor ... ok
+test gate::tests::exactly_20_percent_regression_passes ... ok
+test gate::tests::injected_sleep_breaks_absolute_red_line ... ok
+test gate::tests::mismatched_scenario_is_caught ... ok
+test gate::tests::missing_reports_are_reported_not_silently_passed ... ok
+test collector::tests::measure_returns_inner_value_and_records ... ok
+test gate::tests::too_few_samples_is_rejected ... ok
+test gate::tests::regression_above_20_percent_fails ... ok
+test report::tests::json_roundtrip_is_lossless ... ok
+test report::tests::median_stats_damps_a_single_noisy_rep_but_keeps_the_worst_max ... ok
+test report::tests::render_has_fixed_percentile_fields ... ok
+test fixture::tests::backspace_and_reset_match_fresh_state ... ok
+test fixture::tests::injected_sleep_reaches_the_measured_latency ... ok
+test report::tests::host_info_is_populated_on_linux ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/main.rs (target/debug/deps/ime_bench-8f7e75d8b594793d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_config-5e97f06917415f4b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_core-6faa05da3459a3bf)
+
+running 18 tests
+test buffer::tests::capacity_is_never_exceeded ... ok
+test buffer::tests::truncation_snaps_to_char_boundary ... ok
+test candidate::tests::long_candidate_is_truncated_not_dropped ... ok
+test buffer::tests::invariant_utf8 ... ok
+test buffer::tests::set_str_replaces_content ... ok
+test candidate::tests::page_is_copy_and_stays_on_the_stack ... ok
+test candidate::tests::paging_metadata ... ok
+test candidate::tests::push_and_visible ... ok
+test input::tests::debug_formatting ... ok
+test input::tests::key_from_char ... ok
+test input::tests::modifiers_bitops ... ok
+test input::tests::shift_only_detection ... ok
+test input::tests::unknown_modifier_bits_are_dropped ... ok
+test output::tests::oversized_preedit_is_refused ... ok
+test output::tests::passthrough_never_consumes ... ok
+test output::tests::preedit_caret_units ... ok
+test engine::tests::trait_is_object_safe ... ok
+test output::tests::output_roundtrip_with_candidates ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_dict_tool-0aeea09b9c750d81)
+
+running 1 test
+test tests::skeleton_reports_not_implemented ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_dict_tool-1cebc65cc36a797f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_frontend_ibus-d49694430fae0e3f)
+
+running 1 test
+test tests::frontend_only_needs_core_interface ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_frontend_ibus-83098c5a98c75933)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_frontend_wayland-746ee6929b72cf15)
+
+running 1 test
+test tests::core_interface_is_reachable_from_frontend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_frontend_wayland-d8785059bce39a45)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_settings-62aa2b8ca1a0fa16)
+
+running 2 tests
+test tests::acknowledgements_credit_rime_ice_and_license ... ok
+test tests::config_file_name_is_toml ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/ime_settings-37f8a2e8034a4c81)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/ime_ui-dd3d34330e24eecb)
+
+running 1 test
+test tests::layout_request_carries_a_copyable_page ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_config
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_dict_tool
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_frontend_ibus
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_frontend_wayland
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_settings
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ime_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+✓ cargo test
+
+── criterion 微基准 ──────────────────────────────────────────────
+   Compiling ime-bench v0.1.0 (/home/tortb/devlop/RustIme/crates/ime-bench)
+    Finished `bench` profile [optimized + debuginfo] target(s) in 3.58s
+     Running benches/placeholder.rs (target/release/deps/placeholder-ec16b185da967f92)
+Gnuplot not found, using plotters backend
+Benchmarking ime_engine_placeholder/process_key/1
+Benchmarking ime_engine_placeholder/process_key/1: Warming up for 3.0000 s
+Benchmarking ime_engine_placeholder/process_key/1: Collecting 20 samples in estimated 1.0000 s (8.8M iterations)
+Benchmarking ime_engine_placeholder/process_key/1: Analyzing
+ime_engine_placeholder/process_key/1
+                        time:   [110.66 ns 110.88 ns 111.10 ns]
+                        change: [-0.7555% -0.5603% -0.3488%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+Found 3 outliers among 20 measurements (15.00%)
+  1 (5.00%) low severe
+  2 (10.00%) high severe
+Benchmarking ime_engine_placeholder/process_key/7
+Benchmarking ime_engine_placeholder/process_key/7: Warming up for 3.0000 s
+Benchmarking ime_engine_placeholder/process_key/7: Collecting 20 samples in estimated 1.0001 s (1.9M iterations)
+Benchmarking ime_engine_placeholder/process_key/7: Analyzing
+ime_engine_placeholder/process_key/7
+                        time:   [508.92 ns 512.45 ns 516.20 ns]
+                        change: [+0.1418% +1.9021% +5.1248%] (p = 0.14 > 0.05)
+                        No change in performance detected.
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+Benchmarking ime_engine_placeholder/process_key/9
+Benchmarking ime_engine_placeholder/process_key/9: Warming up for 3.0000 s
+Benchmarking ime_engine_placeholder/process_key/9: Collecting 20 samples in estimated 1.0001 s (1.6M iterations)
+Benchmarking ime_engine_placeholder/process_key/9: Analyzing
+ime_engine_placeholder/process_key/9
+                        time:   [622.13 ns 623.24 ns 624.64 ns]
+                        change: [-1.2548% -0.9922% -0.7454%] (p = 0.00 < 0.05)
+                        Change within noise threshold.
+
+Benchmarking latency_collector_record
+Benchmarking latency_collector_record: Warming up for 3.0000 s
+Benchmarking latency_collector_record: Collecting 20 samples in estimated 1.0000 s (867M iterations)
+Benchmarking latency_collector_record: Analyzing
+latency_collector_record
+                        time:   [1.1495 ns 1.1523 ns 1.1560 ns]
+                        change: [-0.1083% +0.1911% +0.5065%] (p = 0.26 > 0.05)
+                        No change in performance detected.
+
+✓ criterion 微基准
+
+== 延迟分布采集与红线门禁 ==
+
+── run placeholder_engine_key ──────────────────────────────────────────────
+placeholder_engine_key       P50     3.883µs | P90     4.125µs | P99     5.066µs | P999    22.834µs | max   2378.045µs | n=20000 reps=5
+  host: Intel(R) Core(TM) i3-8100 CPU @ 3.60GHz / 1 cores / load 3.6 2.22 1.89 / commit unknown-commit
+  → bench-results/current/placeholder_engine_key.json
+✓ run placeholder_engine_key
+
+── run latency_collector_overhead ──────────────────────────────────────────────
+latency_collector_overhead   P50     0.021µs | P90     0.022µs | P99     0.023µs | P999     0.035µs | max     23.745µs | n=20000 reps=5
+  host: Intel(R) Core(TM) i3-8100 CPU @ 3.60GHz / 1 cores / load 3.6 2.22 1.89 / commit unknown-commit
+  → bench-results/current/latency_collector_overhead.json
+✓ run latency_collector_overhead
+
+── gate 与基线对比 ──────────────────────────────────────────────
+PASS placeholder_engine_key (P99 5.066µs, 基线 5.253µs, 比值 0.96x, 上限 1.20x)
+PASS latency_collector_overhead (P99 0.023µs, 基线 0.023µs, 比值 1.00x, 上限 1.20x)
+门禁汇总：2 个场景，P99 相对劣化上限 20%
+✓ gate 与基线对比
+
+CI 全部通过。
