@@ -66,9 +66,9 @@ echo "== 延迟分布采集与红线门禁 =="
 DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
 SCENARIOS=(placeholder_engine_key latency_collector_overhead)
 if [[ -f "$DICT" ]]; then
-  SCENARIOS+=(dict_mmap_open dict_query_cold dict_query_warm)
+  SCENARIOS+=(dict_mmap_open dict_query_cold dict_query_warm engine_key)
 else
-  echo "! 未验证：$DICT 不存在，跳过 dict_* 三个场景"
+  echo "! 未验证：$DICT 不存在，跳过 dict_* 三个场景与 engine_key（真引擎按键需要词库）"
   echo "  （先 scripts/fetch-rime-ice.sh && cargo run -q -p ime-dict-tool -- build --report build/zh-rime-ice-report.txt）"
 fi
 for scenario in "${SCENARIOS[@]}"; do

@@ -14,6 +14,7 @@
 
 pub mod collector;
 pub mod dictbench;
+pub mod enginebench;
 pub mod fixture;
 pub mod gate;
 pub mod report;

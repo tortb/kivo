@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use ime_bench::collector::LatencyCollector;
 use ime_bench::dictbench;
+use ime_bench::enginebench;
 use ime_bench::fixture;
 use ime_bench::gate;
 use ime_bench::report;
@@ -126,6 +127,7 @@ fn cmd_run(flags: &Flags) -> Result<ExitCode, Box<dyn Error>> {
             "dict_mmap_open" => dictbench::measure_open(samples),
             "dict_query_cold" => dictbench::measure_query(samples, dictbench::Pass::Cold),
             "dict_query_warm" => dictbench::measure_query(samples, dictbench::Pass::Warm),
+            "engine_key" => enginebench::measure_key(samples),
             other => return Err(format!("场景 {other} 还没有对应的测量代码").into()),
         }
         .ok_or_else(|| format!("场景 {name} 没有采到样本"))?;
@@ -142,12 +144,25 @@ fn cmd_run(flags: &Flags) -> Result<ExitCode, Box<dyn Error>> {
         stats,
         red_lines: spec.red_lines,
         notes: {
-            let workload = if spec.name.starts_with("dict_") {
+            let workload = if spec.name.starts_with("dict_") || spec.name == "engine_key" {
+                let needs_dict = if spec.name == "engine_key" {
+                    "引擎按键场景"
+                } else {
+                    "词库 mmap 场景"
+                };
                 if dictbench::dict_ready() {
-                    format!("词库 mmap 场景，词库 {}", dictbench::dict_path().display())
+                    let extra = if spec.name == "engine_key" {
+                        format!("，负载 {}", enginebench::workload())
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{needs_dict}，词库 {}{extra}",
+                        dictbench::dict_path().display()
+                    )
                 } else {
                     format!(
-                        "词库 mmap 场景，但 {} 不存在（先跑 scripts/fetch-rime-ice.sh 与 ime-dict-tool build）",
+                        "{needs_dict}，但 {} 不存在（先跑 scripts/fetch-rime-ice.sh 与 ime-dict-tool build）",
                         dictbench::dict_path().display()
                     )
                 }

@@ -103,6 +103,15 @@ pub const SCENARIOS: &[ScenarioSpec] = &[
         default_reps: 5,
         description: "采集器自身的打点开销（保证度量工具不吃掉预算）",
     },
+    // ---- 阶段 3：真引擎单次按键（总 Spec 0.2 第 3 条的正面验收）----
+    ScenarioSpec {
+        name: "engine_key",
+        red_lines: RedLines::ENGINE_KEY,
+        default_samples: 20_000,
+        default_reps: 5,
+        description:
+            "PinyinEngine::process_key 全路径（切分+增量建格+Viterbi+候选生成），字母与退格各半",
+    },
 ];
 
 /// 按名查找场景。
