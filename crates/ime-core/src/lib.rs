@@ -3,8 +3,8 @@
 //! 阶段 1 交付了前端与引擎共享的接口类型与 [`ImeEngine`] trait；
 //! 阶段 2 追加了**音节表常量**（[`syllable`]）与**二进制词库只读加载器**（[`dict`]）；
 //! 阶段 3 起追加拼音切分（[`segment`]）、键前缀集合（[`prefix`]）、音节格（[`lattice`]）、
-//! 代价模型（[`score`]）与整句搜索（[`search`]）。
-//! **仍不含候选生成、按键状态机与 bigram 语言模型**（阶段 3 的其余条目，逐步补齐）。
+//! 代价模型（[`score`]）、整句搜索（[`search`]）与拼音引擎状态机（[`engine_impl`]）。
+//! **仍不含 bigram 语言模型**（阶段 3 剩余条目）。
 //!
 //! 每个字段的含义、单位与生命周期都写在对应的文档注释里，并按阶段汇总在
 //! `docs/phase-1.md`、`docs/phase-2.md`。
@@ -27,6 +27,7 @@ pub mod buffer;
 pub mod candidate;
 pub mod dict;
 pub mod engine;
+pub mod engine_impl;
 pub mod input;
 pub mod lattice;
 mod mmap;
@@ -42,6 +43,7 @@ pub use buffer::InlineStr;
 pub use candidate::{Candidate, CandidateKind, CandidatePage};
 pub use dict::Dict;
 pub use engine::ImeEngine;
+pub use engine_impl::PinyinEngine;
 pub use input::{Arrow, BareModifier, Key, KeyEvent, Modifiers};
 pub use output::{EngineOutput, Preedit};
 pub use syllable::SylId;
