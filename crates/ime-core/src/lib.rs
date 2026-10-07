@@ -29,6 +29,7 @@ pub mod engine;
 pub mod input;
 mod mmap;
 pub mod output;
+pub mod prefix;
 pub mod segment;
 pub mod syllable;
 pub mod syllable_table;
