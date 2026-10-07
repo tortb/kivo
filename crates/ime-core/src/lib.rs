@@ -1,8 +1,9 @@
 //! # ime-core —— 引擎接口层与词库读取器
 //!
 //! 阶段 1 交付了前端与引擎共享的接口类型与 [`ImeEngine`] trait；
-//! 阶段 2 追加了**音节表常量**（[`syllable`]）与**二进制词库只读加载器**（[`dict`]）。
-//! **仍不含任何拼音切分、搜索或候选生成逻辑**（那是阶段 3 的范围）。
+//! 阶段 2 追加了**音节表常量**（[`syllable`]）与**二进制词库只读加载器**（[`dict`]）；
+//! 阶段 3 起追加拼音切分（[`segment`]）。
+//! **仍不含搜索、候选生成与按键状态机**（阶段 3 的其余条目，逐步补齐）。
 //!
 //! 每个字段的含义、单位与生命周期都写在对应的文档注释里，并按阶段汇总在
 //! `docs/phase-1.md`、`docs/phase-2.md`。
@@ -28,6 +29,7 @@ pub mod engine;
 pub mod input;
 mod mmap;
 pub mod output;
+pub mod segment;
 pub mod syllable;
 pub mod syllable_table;
 
