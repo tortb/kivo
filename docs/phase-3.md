@@ -291,8 +291,68 @@ Spec 任务 2 写的是"退格通过保存每步状态快照回退"。字面做�
 ### 3.4 语言模型（任务 3）状态
 
 unigram **已实现**（就是 §3.1 的近似训练口径）。bigram 的 mmap 格式与 `lm.rs` **未开始**，
-阻塞在 D1 的语料来源；octagram `.gram` 的调研也还没做（Spec 只要求写结论、不要求兼容）。
-`Dict` 为此补了 `entry_in_block(base, index)`（按格的边坐标取回词条文本），格式未动。
+阻塞在 D1 的语料来源。`Dict` 为此补了 `entry_in_block(base, index)`（按格的边坐标取回词条文本），格式未动。
+
+### 3.5 octagram `.gram` 调研结论（任务 3 的"预留接口"部分，Spec 不要求本阶段兼容）
+
+**先纠一条 Spec 的前提**：`.gram` **不在 rime-ice 仓库里**。本地稀疏检出的 `third_party/rime-ice/`
+只有 `cn_dicts/` 与根文件，没有任何 `.gram`，也没有 `others/`；README:184/190/**191** 写明
+语法模型要额外安装，且**plum 配方实际用的是 RIME-LMDG（万象）而不是 octagram-data**
+（README:191「基于更全的数据，仓库 plum 配方使用这个项目」）。
+所以"rime-ice 使用的 octagram `.gram`"这个说法只对插件成立（README:184 指 `lotem/librime-octagram`），
+对数据文件不成立。以下事实来自上游源码与配置文件原文（出处随条附）。
+
+1. **磁盘格式不是 marisa-trie**，而是 librime 的 `MappedFile` 布局：
+   文件头 44 字节 `grammar::Metadata` —— `char format[32]` 魔数 `Rime::Grammar/1.0`（`Load()` 只校验
+   `Rime::Grammar/` 前缀）、`uint32 db_checksum`（`Build()` 从未写入 ⇒ 恒 0）、
+   `uint32 double_array_size`（以 4 字节 cell 计）、`OffsetPtr<char>`（实测 4，即 trie 镜像从第 44 字节起）；
+   其后是 **DARTS 双数组 trie** 的镜像，`Save() = ShrinkToFit()`。
+   证据：`lotem/librime-octagram` 的 `src/gram_db.h:12-27`、`src/gram_db.cc:10,13,50,59,105`、
+   librime `src/rime/dict/mapped_file.h:21-51`。
+   key 不是 UTF-8 原文，是 `grammar::encode()` 的紧凑二进制（`src/gram_encoding.h:9`）：
+   CJK（U+4000–9FFF）压 2 字节、ASCII 原样、其余 `0xE0|n` 带 n 个续字节；
+   **词与词直接拼接、无分隔符**，上限 8 个字符。value = `int32 = max(0, ln(v)×10000)`（自然对数 × 定标）。
+   自检：`bgw` 40,925,228 = 44 + 10,231,296 × 4，与 header 的 cell 数吻合。
+2. **"octagram"不等于 8-gram**：8 只是 key 的字符上限；实际用的阶数由配置决定
+   （`rime-octagram-data` 的 `grammar.yaml:17-31`：bgc 配 max/min = 2/2，万象配 6/3），
+   查询时取 `n = min(8, collocation_max_length - 1)` 个尾随上下文 + 当前词前缀
+   （`src/octagram.cc:13,115-127`）。
+3. **分数语义是自然对数域、直接加在词条权重上**：`Grammar::Evaluate = entry_weight + Query(...)`
+   （librime `src/rime/gear/grammar.h:18-27`）；**没有插件时**用一个固定惩罚
+   `kPenalty = -13.8155…  ≈ ln(1e-6)`。查询取所有命中的最大值，命中不足 min 长度则给
+   `weak_collocation_penalty`，未命中给 `non_collocation_penalty`，句末额外查 `key + "$"`
+   并加 `rear_penalty`（`src/octagram.cc:53,107-162`；上下文 = 前两个词的文本拼接，
+   librime `src/rime/gear/poet.cc:53-59`「look back 2 words」）。
+   ⇒ 这正好对上我们 §3.1 的 `cost = ln(1 + reference/(weight+1))`：上下文分数都是**对数域的一个加项**。
+   但符号方向要统一 —— 它是"加分"的对数概率（越大越好），我们是"取负"的代价（越小越好），
+   接进 `trait Transition` 时要乘 -1；槽位签名本身不用改。
+4. **加载方式与我们的做法同类**：`OpenReadOnly()` mmap + `trie_->set_array(映射区)`，
+   不复制进堆、按需缺页，每个 language 缓存一个 `GramDb`（`src/octagram.cc:172-186`）。
+   体积：zh-hans `bgc` 10.4 MB / `bgw` 40.9 MB，万象 `wanxiang-lts-zh-hans.gram` 398 MB。
+   ⇒ 398 MB 这一档对我们的"内存有界"是硬约束（虽然 mmap 不占常驻，但 398 MB 的随机缺页
+   不可能满足 2ms P99），真要接就接 `bgc`（10 MB）那一档或自训 bigram。
+5. **许可证**：`librime-octagram` = BSD-3（Copyright (c) 2014 RIME Developers）；
+   `rime-octagram-data` = LGPL-3.0；RIME-LMDG（万象）= CC-BY-4.0。
+   ⇒ 只有"读格式、自己写解析器"这条路可行：**不能**把上游 `.gram` 直接塞进我们的产物里当免费午餐，
+   万象数据是 CC-BY-4.0（要署名，且与路线 A 的 GPL-3.0 兼容需单独确认）。
+6. **未能证实的点**（写下来免得日后当成已知）：`bgw/bgc` 的训练语料清单、分词器与统计口径、
+   生成脚本（`rime-octagram-data` 仓库内**没有**任何生成脚本，只有 README/grammar.yaml/打包配置）；
+   `build_grammar.cc` 的 stdin `value` 原始语义（按 `max(0, ln(v)×10000)` 反推输入值必须 > 1，
+   但没有一手样例）；`<darts.h>` 的来源与版本（未 vendored，librime `deps/` 里也没有）；
+   万象 `.gram` 的构建脚本（其 README 只指向 wiki 教程）。
+
+结论：**本阶段不兼容 `.gram`**（Spec 也没要求），但格式已摸清到"照抄 header 布局就能写解析器"的程度。
+若将来要接外部语法模型，成本最高的不是解析而是**阶数与 key 编码的对齐** ——
+它按**汉字文本**建索引，我们按**音节 id**建索引，两者不能混用一张表。
+
+证据口径（附录 B.3 要求查一手来源，这里交代查到什么程度）：
+一手来源 = `github.com/lotem/librime-octagram`（`src/gram_db.{h,cc}`、`src/gram_encoding.h`、
+`src/octagram.cc`、`tools/build_grammar.cc`）、`github.com/lotem/rime-octagram-data`（`grammar.yaml`）、
+librime 本体（`src/rime/gear/grammar.h`、`src/rime/gear/poet.cc`、`src/rime/dict/mapped_file.h`）、
+`github.com/iDvel/rime-ice` README 与 `github.com/amzxyz/RIME-LMDG`。
+**本机复核到的**：rime-ice README:184/190/191 的三句原文、稀疏检出里没有 `others/` 也没有 `.gram`。
+**没能在本机复核的**：`.gram` 的具体字节数与 header 偏移（要靠真实文件才能验，本地没有数据文件），
+上面这些数字是按上游源码与仓库文件列表读出来的，将来真接的时候要先拿一个 `.gram` 断言一遍。
 
 ## 4. 引擎接线（任务 5 / 6 / 7 / 8）—— 代码与测试完成，延迟仍未测
 
