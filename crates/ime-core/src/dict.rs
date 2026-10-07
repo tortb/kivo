@@ -360,10 +360,21 @@ impl fmt::Debug for Dict {
 /// 一个词条块：同一条拼音键下的若干词条，已按权重降序。
 pub struct Block<'a> {
     raw: &'a [u8],
+    base: u32,
     count: usize,
 }
 
 impl<'a> Block<'a> {
+    /// 块在词条区（段 3）内的起始偏移。
+    ///
+    /// 引擎的音节格需要把"某条边指向哪个词条"压缩成两个整数存进定长池里，
+    /// `(base, 块内序号)` 就是这个坐标；不暴露它的话，格只能持有借用词库的引用，
+    /// 而 `Lattice` 与 `Dict` 同住一个引擎结构体会形成自引用。
+    #[must_use = "查询结果需要被使用"]
+    pub fn base(&self) -> u32 {
+        self.base
+    }
+
     /// 块内词条数。
     pub fn len(&self) -> usize {
         self.count
@@ -713,6 +724,7 @@ impl Dict {
         let count = u16::from_le_bytes([body[0], body[1]]);
         Some(Block {
             raw: body,
+            base: u32::try_from(offset).ok()?,
             count: usize::from(count),
         })
     }

@@ -27,6 +27,7 @@ pub mod candidate;
 pub mod dict;
 pub mod engine;
 pub mod input;
+pub mod lattice;
 mod mmap;
 pub mod output;
 pub mod prefix;
