@@ -354,7 +354,7 @@ librime 本体（`src/rime/gear/grammar.h`、`src/rime/gear/poet.cc`、`src/rime
 **没能在本机复核的**：`.gram` 的具体字节数与 header 偏移（要靠真实文件才能验，本地没有数据文件），
 上面这些数字是按上游源码与仓库文件列表读出来的，将来真接的时候要先拿一个 `.gram` 断言一遍。
 
-## 4. 引擎接线（任务 5 / 6 / 7 / 8）—— 代码与测试完成，延迟仍未测
+## 4. 引擎接线（任务 5 / 6 / 7 / 8）—— 代码、测试与延迟均已实测
 
 ### 4.1 候选生成（任务 5）
 
@@ -465,6 +465,17 @@ engine_key   P50 72.570µs | P90 157.255µs | P99 228.725µs | P999 292.122µs |
    附录 A 明说"看 P99/P999 不看平均值"，这里 P999 = 292µs 仍有余量。
    安静机器（负载 < 0.5）上的重跑仍是待办，见 §6.4。
 
+**同一份代码、同一台机器、同一场景的 release 档对照**（现跑，只为给 D14 提供数据；
+没有改门禁口径，报告写到 `/tmp`，基线一份没动）：
+
+```text
+engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | max 272.529µs
+             n=20160 reps=5   —— 这一次 1 分钟负载更高（3.49），P99 仍只有预算的 2.6%
+```
+
+⇒ 两个档都过关，debug 比 release 慢约 4.5×（P99 228.7µs vs 51.1µs）。
+所以"维持 debug 档"不会掩盖问题，只是把余量藏起来；D14 选 B 的真实代价只有"全部基线重采一次"。
+
 ## 5. 我替你做了的临时决定（随时可推翻）
 
 
@@ -555,3 +566,59 @@ engine_key   P50 72.570µs | P90 157.255µs | P99 228.725µs | P999 292.122µs |
 9. **候选池只取位置 0 出发的边**（词组/单字都是"从这个键开头能直接接上的词条"），
    所以第二、第三个词只能靠整句候选体现。rime 之类会在选词后重排，那属于阶段 5 的用户词频；
    本阶段没有"翻页翻到后半句词组"的能力，这是设计取舍不是 bug。
+
+## 7. 阶段 3 验收清单（附录 B.4）
+
+证据都是**当前文件上可查的工件**（测试函数名来自 `cargo test -- --list` 的实际输出，
+基准数字来自 `bench-results/`），不是我凭实现记忆的叙述。**这份清单只到"待你签字"为止，
+我不自行判定阶段关闭。**
+
+### 7.1 任务逐条
+
+| # | 任务 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 拼音切分（全枚举 + 手动 `'`） | **通过** | `ime-core` `segment.rs` 15 个单测：`ambiguity_xian_enumerates_every_structural_reading`、`apostrophe_is_a_hard_boundary`、`redundant_apostrophes_are_folded_not_rejected`、`v_written_umlaut_is_a_syllable`、`partial_tail_is_kept_for_preedit`、`enumeration_is_bounded_and_terminates_on_blowup`；引擎侧 `apostrophe_separates_syllables_while_composing` |
+| 2 | 音节格 + 增量构建 + 退格回退 | **通过**，退格实现方式偏离（**D9**：账本 ≠ 字面快照） | `lattice.rs`：`incremental_build_is_identical_to_rebuild`、`real_dict_lattice_matches_rebuild_and_stays_inside_budget`、`per_key_lookups_stay_inside_the_derived_bound`、`apostrophe_blocks_edges_from_crossing_it`、`unsegmentable_input_yields_an_empty_lattice_without_panicking` |
+| 3 | 语言模型 unigram + bigram（mmap） | unigram **通过**；**bigram 未通过（根本没做）**；octagram 调研 **通过** | unigram 口径见 §3.1，`score.rs`：`cost_decreases_as_weight_increases`、`phrase_is_cheaper_than_its_two_halves`、`no_context_adds_nothing`（后者就是给 n-gram 预留的空实现）；bigram 阻塞在 **D1**；调研见 §3.5 |
+| 4 | Viterbi + beam，beam=32 / 每音节备选≤6 均可配置 | **通过**（"≤6"的读法待确认 **D10**） | `search.rs`：`pruning_does_not_change_the_optimum_under_a_context_free_cost`、`out_of_range_params_are_clamped_not_rejected`、`real_dict_sentences_convert_and_pruning_is_monotone`、`longest_words_cover_the_whole_sentence`、`apostrophe_reaches_the_two_syllable_word_but_not_the_glued_one` |
+| 5 | 候选生成：首页 7 条优先、翻页再算、整句/词组/单字、词组优先于单字 | **通过**（整句与词组同文本时去重 = **D11**） | `engine.rs`：`phrases_come_before_single_chars`、`every_letter_appends_and_refreshes_the_first_page`、`singles_carry_the_pinyin_they_consumed_as_comment`、`paging_moves_within_bounds_and_keeps_the_composition`、`a_configured_page_size_is_clamped_into_range` |
+| 6 | 热路径零堆分配（计数分配器证明） | **通过** | `no_alloc.rs`：`steady_key_pressing_allocates_nothing` —— 先自证计数器看得见 `commit` 的分配，再断言 50 轮稳态增量 = 0。口径限定（"未发生上屏提交的路径"）见 §5 第 2 条 |
+| 7 | 按键行为（字母/退格/`'`/数字/空格/Enter/Esc/翻页/Shift 单击/标点全角与配对） | **通过**，标点语义待确认 **D13** | `engine.rs` 其余全部用例：`digit_selects_the_nth_candidate_and_keeps_the_remainder`、`space_selects_the_first_candidate_and_clears_the_composition`、`enter_commits_the_raw_pinyin`、`escape_cancels_the_composition_and_never_commits`、`backspace_pops_one_char_and_passes_through_when_empty`、`shift_single_click_toggles_mode_and_english_mode_passes_through`、`shift_held_while_typing_is_not_a_single_click`、`punctuation_is_converted_to_fullwidth_and_the_composition_survives`、`double_quotes_are_paired` |
+| 8 | panic 安全：入口兜底 → `consumed=false` + 复位 | **通过**，但"真实引擎不 panic"只是观测（§6.7） | `engine_impl.rs`：`a_panicking_engine_returns_passthrough_and_resets`（断言直通输出干净 + 状态复位 + 下一键正常）、`guard_keeps_the_value_when_nothing_panics` |
+
+### 7.2 验收标准逐条
+
+1. **`ime-cli` + ≥200 条黄金测试集 + 首选正确率 ≥85% —— 未验证**。
+   `ime-cli` 一行都没有（落位 = **D5** 待你选 A/B/C）；黄金集 0 条（归属 = **D2**）。
+   所以这条红线**目前没有任何数字**，我不写"大概能到"，也不写"达不到"。
+2. **整句 ≤20 音节：P50 < 0.5ms、P99 < 2ms；稳态分配计数 0 —— 通过**。
+   `bench-results/{baseline,current}/engine_key.json`：debug 档、绑核、负载 2.0–2.3，
+   P50 72.570µs / P90 157.255µs / P99 228.725µs / **P999 292.122µs** / max 3227.723µs，
+   n=20160、reps=5、dropped=0；release 对照 P99 51.114µs / P999 76.524µs（§4.7）。
+   负载 3.49 时 `max` 也只有 272µs，说明长尾是调度而非引擎。
+   遗留：安静机器重跑（§6.4）、优化档口径（**D14**）。
+3. **退格后状态与重新输入同串完全一致（属性测试）—— 通过**：
+   `backspace_then_retype_matches_a_fresh_typed_prefix`（比较 consumed / preedit / 候选文本序列 /
+   总数 / has_next / has_prev，不是只比 preedit）。
+4. **fuzz 10 万次不 panic、不死循环 —— 通过**，工具偏离已申报（**D3**：stable 自写固定种子 PRNG，
+   不是 `cargo-fuzz`，因此没有覆盖率反馈）：
+   `one_hundred_thousand_random_keys_never_panic_nor_break_the_output_contract`，实跑 0.12s，
+   断言三个分支都被覆盖到（consumed / passthrough / commit）。
+
+### 7.3 禁止项与总则红线核对
+
+- 「不引入 Wayland/GUI 依赖」「unsafe 只在 `mmap.rs`」：`scripts/ci.sh` 的架构守卫本轮实际执行，
+  输出 `✓ ime-core 无显示/协议/GUI 依赖；unsafe 只在 mmap.rs 一个文件内`。
+- 「热路径不做 IO / 日志」：稳态 0 次分配（7.1-6）从反面卡住了格式化日志与堆 IO；
+  按键路径上没有任何 `File`/`read` 调用（词库在 `Dict::open` 时就 mmap 完）。
+- 「绝不吞键」（0.2-1）：panic → 直通（7.1-8）；直通分支输出干净性由 fuzz 逐键断言。
+- 0.5 通用交付：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace` 全绿（实测：**ime-core 50 个单测、ime-bench 21 个、
+  ime-dict-tool 集成 42 个 = engine 24 + search 7 + lattice 6 + prefixes 2 + roundtrip 1 +
+  fuzz_keys 1 + no_alloc 1**，0 failed），基准结果已入库 `bench-results/`。
+
+### 7.4 结论：阶段 3 不能关
+
+按 Spec「全部满足才进下一阶段」：**1 项未通过**（任务 3 的 bigram）、**1 项未验证**（验收标准 1）。
+两者都卡在决策而不是代码 —— D1（bigram 语料来源）、D2（黄金集由谁出）、D5（`ime-cli` 落位），
+外加 D14（延迟基线用哪个优化档）。我在你点头前不推进阶段 4，也不把任何阶段标成验收完成。
