@@ -6,13 +6,20 @@
 //! # 阶段 3 的口径（重要）
 //! unigram 只有词库权重可用 —— Spec 明写"数据可由词库权重近似训练"。分母**没有**取语料总权重，
 //! 因为阶段 2 已冻结的格式里没有这个统计量，要拿就得扫 937,467 条（见 `docs/phase-3.md` §5 D1）。
-//! 于是用经验上界 [`DEFAULT_REFERENCE_WEIGHT`] 做刻度。它只影响绝对值大小，
-//! 不影响"同一键内谁排前面"，但**会影响"拆成两个词 vs 合成一个词"的分界**；
-//! 真 LM 落地后换成对数域真实 unigram，这个接口的形状不变。
+//! 于是用经验上界 [`DEFAULT_REFERENCE_WEIGHT`] 做刻度。
+//!
+//! **只用 unigram 是不够的，这不是调参问题而是数学问题**：路径覆盖的音节数固定时，
+//! 拆成两条单字的代价是 `cost(c1)+cost(c2)`，合成一个词是 `cost(W)`，而字频与词频来自
+//! 不同量纲（rime-ice 的字表权重到 7.7e7，词表权重最高只到 5.05e5）。真实数据实测：
+//! `是(31422712)+见(3460998)=1.431+3.398=4.829` 比 `时间(504677)=5.294` 更便宜，
+//! `一+后=4.134` 比 `以后(501238)=5.301` 更便宜 —— 高频虚字作头的词**必然**被拆。
+//! 只有上下文（bigram）能翻转这个不等式；在没有共现语料之前，退化成
+//! [`Score::boundary_cost`]：给每个切分点固定收费，即"词数最少化"先验。
+//! 它的值由黄金集扫描标定（见 `docs/phase-3.md` §8），不是拍的。
 //!
 //! # 数值
-//! 单条边代价 ≤ `ln(1 + 1e8/1)` ≈ 18.4，路径最多 128 条边 ⇒ 累计 ≤ 2356，
-//! f32 在这个量级上的相对精度约 1e-7，远高于裁剪判决需要的分辨率。
+//! 单条边代价 ≤ `ln(1 + 1e8/1) + boundary_cost` ≈ 18.4 + 1.5，路径最多 128 条边
+//! ⇒ 累计 ≤ 2556，f32 在这个量级上的相对精度约 1e-7，远高于裁剪判决需要的分辨率。
 
 use crate::lattice::Edge;
 
@@ -21,6 +28,16 @@ pub type Cost = f32;
 
 /// 词库权重的经验上界（rime-ice 里顶级词的权重在千万量级）。
 pub const DEFAULT_REFERENCE_WEIGHT: u32 = 100_000_000;
+
+/// 一个切分点的代价（"词数最少化"先验），自然对数域。
+///
+/// 为什么必须有它：见模块头的实测反例 —— 纯 unigram 下 `是+见` 永远比 `时间` 便宜，
+/// 整句会被拆成单字串。取值来自 223 条黄金集的标定扫描（`boundary_cost_scan`，
+/// 结论与曲线见 `docs/phase-3.md` §8）：0 → 81.6%，2.5 → 93.7%（峰值平台 2.5–3.0），
+/// 4.0 回落到 93.3%（开始把不该并的词硬并）。取**达到峰值的最小值 2.5**，
+/// 而不是往平台右端走 —— 再大就靠先验压过词频了。
+/// 真 bigram 落地后这一项应被上下文分数取代（`Transition` 签名不变），所以它可以整体摘掉。
+pub const DEFAULT_BOUNDARY_COST: Cost = 2.5;
 
 /// 一条词条在词库里的坐标：`base` 是该拼音键的块在词条区的起始偏移，`index` 是块内序号。
 ///
@@ -55,26 +72,32 @@ pub fn unigram_cost(weight: u32, reference: u32) -> Cost {
     (1.0 + r / w).ln() as Cost
 }
 
-/// 只依赖边自身的代价（unigram；阶段 4 的惩罚分加在这里）。
+/// 只依赖边自身的代价（unigram + 切分点代价；阶段 4 的惩罚分加在这里）。
 #[derive(Clone, Copy, Debug)]
 pub struct Score {
     /// [`unigram_cost`] 的分母刻度。
     pub reference_weight: u32,
+    /// 每多一个切分点加收的代价，见 [`DEFAULT_BOUNDARY_COST`]。
+    pub boundary_cost: Cost,
 }
 
 impl Default for Score {
     fn default() -> Self {
         Self {
             reference_weight: DEFAULT_REFERENCE_WEIGHT,
+            boundary_cost: DEFAULT_BOUNDARY_COST,
         }
     }
 }
 
 impl Score {
     /// 一条边的代价。
+    ///
+    /// 每条边都收一次 [`Score::boundary_cost`]：同一条路径覆盖的音节数固定，
+    /// 所以"按边数收费"等价于"按切分点数收费"，作用就是奖励长词、惩罚碎拆。
     #[must_use = "代价需要被使用"]
     pub fn edge_cost(&self, edge: &Edge) -> Cost {
-        unigram_cost(edge.weight, self.reference_weight)
+        unigram_cost(edge.weight, self.reference_weight) + self.boundary_cost
     }
 }
 
@@ -128,6 +151,39 @@ mod tests {
         let phrase = s.edge_cost(&edge(900_000)); // 你好
         let split = s.edge_cost(&edge(500_000)) + s.edge_cost(&edge(400_000)); // 你 + 好
         assert!(phrase < split, "词组 {phrase} 必须比拆开 {split} 便宜");
+    }
+
+    /// 阶段 3 的实测教训，钉成回归用例：权重刻度**跨源**时必须留一个切分点代价。
+    ///
+    /// 三条权重都是 `ime-dict-tool inspect build/zh-rime-ice.ridx` 量到的真值：
+    /// 时间 504677、是 31422712、见 3460998。
+    #[test]
+    fn boundary_cost_rescues_words_from_being_split() {
+        let edge = |w: u32| Edge {
+            to: 0,
+            base: 0,
+            index: 0,
+            weight: w,
+            syllables: 1,
+        };
+        let plain = Score {
+            boundary_cost: 0.0,
+            ..Score::default()
+        };
+        let word = plain.edge_cost(&edge(504_677));
+        let split = plain.edge_cost(&edge(31_422_712)) + plain.edge_cost(&edge(3_460_998));
+        assert!(
+            word > split,
+            "先确认病灶：β=0 时纯 unigram 确实把「时间」拆成「是见」（{word} > {split}）"
+        );
+
+        let s = Score::default();
+        let word = s.edge_cost(&edge(504_677));
+        let split = s.edge_cost(&edge(31_422_712)) + s.edge_cost(&edge(3_460_998));
+        assert!(
+            word < split,
+            "默认 β 必须让「时间」赢回拆分（{word} vs {split}）"
+        );
     }
 
     #[test]

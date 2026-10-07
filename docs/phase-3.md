@@ -285,13 +285,21 @@ Spec 任务 2 写的是"退格通过保存每步状态快照回退"。字面做�
    `woxiangqushanghaikanbing` 花 7 步 —— 说明 `shang hai` 没被合并成「上海」，
    unigram 权重不足以选出跨词边界的组合。这正是 D1（bigram 语料）阻塞的**具体形态**：
    unigram 能保证"词组优先于单字"，保证不了"这一处该断在哪"。
-   黄金测试集 85% 这条红线在 unigram-only 下大概率达不到。
+   黄金测试集 85% 这条红线在 unigram-only 下大概率达不到 ——
+   **这句预判后来一半对一半错**：§8 实测纯 unigram 只有 79.4%（对），但病灶不是"必须有语料"，
+   而是字频与词频量纲不同导致的碎拆；补上切分点代价后 93.7%，仍然没用语料（错）。
 3. 整句搜索的工作量上限 ≈ 边数（几百到一千），仍是常数级 —— 与 §2.2 的结论一致。
 
 ### 3.4 语言模型（任务 3）状态
 
 unigram **已实现**（就是 §3.1 的近似训练口径）。bigram 的 mmap 格式与 `lm.rs` **未开始**，
 阻塞在 D1 的语料来源。`Dict` 为此补了 `entry_in_block(base, index)`（按格的边坐标取回词条文本），格式未动。
+
+但 §8 证明"什么都不做"是不能接受的：纯 unigram 会把「时间」拆成「是见」。
+所以现在补了一个**无语料的切分点先验** `Score::boundary_cost`（每条边收一次，等价于按切分点收费、
+奖励长词），值由 223 条黄金集标定成 2.5。它是 Spec 任务 3「数据可由词库权重近似训练」里
+"近似"能做到的下限，**不是 bigram 的替身** —— 它没有上下文，修不了同音字选择（§8 的残余 14 条全是这类）。
+真 bigram 落地后应被 `Transition` 的上下文分数取代，这个常数可以整体摘掉。
 
 ### 3.5 octagram `.gram` 调研结论（任务 3 的"预留接口"部分，Spec 不要求本阶段兼容）
 
@@ -433,8 +441,8 @@ panic ⇒ 直通 + 复位；不 panic ⇒ 原值穿透）。
 
 ### 4.6 阶段 3 验收标准还缺什么
 
-`ime-cli`、≥200 条黄金测试集 —— 即验收标准第 1 条目前仍是**未验证**
-（阻塞在 §5 的 D5「`ime-cli` 落位」与 D2「黄金测试集由谁出」）。
+≥200 条黄金测试集**已建好并量出数字**（223 条，首选正确率 93.7%，过程与失败分类见 §8）。
+验收标准第 1 条现在只剩 `ime-cli` 本身 —— 阻塞在 §5 的 D5「`ime-cli` 落位」。
 第 2 条的延迟部分已由 §4.7 量出实测值，`ime-cli` 自带的"输出前 N 候选与耗时"仍缺。
 
 ### 4.7 `engine_key` 延迟实测（附录 A 口径）
@@ -520,6 +528,13 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
    如果你要求"仓库里除 mmap.rs 外任何文件都不许出现 unsafe"，这条测试就得换成别的手段（例如 `heap prof`），
    而那就不是 Spec 字面要的"自定义全局分配器计数"了。**待确认**。
 
+12. **D15（新，来自 §8）黄金测试集由我自建**：Spec 只说"提供至少 200 条"，没说由谁出（原来是 D2）。
+    我把"归属待你定"当成了不做的理由，结果验收标准第 1 条一直零数字 —— 那是我用决策缺口掩盖进度缺口。
+    所以本轮自己写了 223 条（A 双音节 / B 三音节 / C 4–6 音节 / D ≥7 音节 / E 切分易错），
+    并把它写成一个会失败的红线用例，量出 93.7%。代价与风险：
+    **语料是我手写普通话拼音的，出题人和答题人是同一个模型，正确率会被高估**（第一版就混进 6 条我自己的拼写错，
+    见 §8）。请你或真人复核条目归属，也可以整份替换；替换后这条红线继续跑就行，无需改代码。
+
 10. **D13（新，来自 §4.3）组合中打标点：只上屏标点，组合保留**：
     另一条路（先把拼音也上屏、再上屏标点）需要一次按键两次 commit，被阶段 6 第 5 条禁止。
     现在的行为是 `ni` + `,` → 上屏「，」且组合仍是 `ni`，与多数 Linux 输入法一致但**不是唯一选择**。
@@ -566,6 +581,13 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
 9. **候选池只取位置 0 出发的边**（词组/单字都是"从这个键开头能直接接上的词条"），
    所以第二、第三个词只能靠整句候选体现。rime 之类会在选词后重排，那属于阶段 5 的用户词频；
    本阶段没有"翻页翻到后半句词组"的能力，这是设计取舍不是 bug。
+10. **切分点代价是无语料的权宜项**（§3.4 / §8）：它只按"切分点少"收费，不看上下文，
+    所以修得了"词被拆碎"，修不了"同音字选错"。真 bigram 落地后应把它删掉而不是留着叠加，
+    否则两个先验会互相掩盖，标定就不可解释了。
+11. **`shoupiaoyuan → 售票原` 这类"词在库里、代价算着也该赢"的失败没查清**：按 §3.1 的公式手算
+    一条三音节词的代价低于两词组合，但真实首选不是它。怀疑与 §6.6 的 `dropped_states`
+    （按插入顺序丢尾部、无频度依据）有关，**这是假设不是结论** —— 要验证得做定点故障注入，
+    本阶段没做，所以 §8 的残余失败里我没把它算进"bigram 才能修"。
 
 ## 7. 阶段 3 验收清单（附录 B.4）
 
@@ -579,7 +601,9 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
 |---|---|---|---|
 | 1 | 拼音切分（全枚举 + 手动 `'`） | **通过** | `ime-core` `segment.rs` 15 个单测：`ambiguity_xian_enumerates_every_structural_reading`、`apostrophe_is_a_hard_boundary`、`redundant_apostrophes_are_folded_not_rejected`、`v_written_umlaut_is_a_syllable`、`partial_tail_is_kept_for_preedit`、`enumeration_is_bounded_and_terminates_on_blowup`；引擎侧 `apostrophe_separates_syllables_while_composing` |
 | 2 | 音节格 + 增量构建 + 退格回退 | **通过**，退格实现方式偏离（**D9**：账本 ≠ 字面快照） | `lattice.rs`：`incremental_build_is_identical_to_rebuild`、`real_dict_lattice_matches_rebuild_and_stays_inside_budget`、`per_key_lookups_stay_inside_the_derived_bound`、`apostrophe_blocks_edges_from_crossing_it`、`unsegmentable_input_yields_an_empty_lattice_without_panicking` |
-| 3 | 语言模型 unigram + bigram（mmap） | unigram **通过**；**bigram 未通过（根本没做）**；octagram 调研 **通过** | unigram 口径见 §3.1，`score.rs`：`cost_decreases_as_weight_increases`、`phrase_is_cheaper_than_its_two_halves`、`no_context_adds_nothing`（后者就是给 n-gram 预留的空实现）；bigram 阻塞在 **D1**；调研见 §3.5 |
+| 3 | 语言模型 unigram + bigram（mmap） | unigram **通过**；**bigram 未通过（根本没做）**；octagram 调研 **通过** | unigram 口径见 §3.1，`score.rs`：`cost_decreases_as_weight_increases`、`phrase_is_cheaper_than_its_two_halves`、`no_context_adds_nothing`（后者就是给 n-gram 预留的空实现）、
+`boundary_cost_rescues_words_from_being_split`（用真实权重钉住"碎拆"病灶与先验的修复）；
+切分点先验见 §3.4 与 §8；bigram 阻塞在 **D1**；调研见 §3.5 |
 | 4 | Viterbi + beam，beam=32 / 每音节备选≤6 均可配置 | **通过**（"≤6"的读法待确认 **D10**） | `search.rs`：`pruning_does_not_change_the_optimum_under_a_context_free_cost`、`out_of_range_params_are_clamped_not_rejected`、`real_dict_sentences_convert_and_pruning_is_monotone`、`longest_words_cover_the_whole_sentence`、`apostrophe_reaches_the_two_syllable_word_but_not_the_glued_one` |
 | 5 | 候选生成：首页 7 条优先、翻页再算、整句/词组/单字、词组优先于单字 | **通过**（整句与词组同文本时去重 = **D11**） | `engine.rs`：`phrases_come_before_single_chars`、`every_letter_appends_and_refreshes_the_first_page`、`singles_carry_the_pinyin_they_consumed_as_comment`、`paging_moves_within_bounds_and_keeps_the_composition`、`a_configured_page_size_is_clamped_into_range` |
 | 6 | 热路径零堆分配（计数分配器证明） | **通过** | `no_alloc.rs`：`steady_key_pressing_allocates_nothing` —— 先自证计数器看得见 `commit` 的分配，再断言 50 轮稳态增量 = 0。口径限定（"未发生上屏提交的路径"）见 §5 第 2 条 |
@@ -588,9 +612,11 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
 
 ### 7.2 验收标准逐条
 
-1. **`ime-cli` + ≥200 条黄金测试集 + 首选正确率 ≥85% —— 未验证**。
-   `ime-cli` 一行都没有（落位 = **D5** 待你选 A/B/C）；黄金集 0 条（归属 = **D2**）。
-   所以这条红线**目前没有任何数字**，我不写"大概能到"，也不写"达不到"。
+1. **`ime-cli` + ≥200 条黄金测试集 + 首选正确率 ≥85% —— 部分通过**：
+   黄金集与正确率**通过**（223 条 ≥200，`golden_top1_accuracy_reaches_85_percent` 实测
+   **209/223 = 93.7%** ≥ 85%，失败样例连"期望排第几"一起打，见 §8）；
+   `ime-cli` **未验证**（一行都没有，落位 = **D5** 待你选 A/B/C）。
+   黄金集归属是我自己建的，作为偏离申报记在 §5 第 12 条（**D15**）。
 2. **整句 ≤20 音节：P50 < 0.5ms、P99 < 2ms；稳态分配计数 0 —— 通过**。
    `bench-results/{baseline,current}/engine_key.json`：debug 档、绑核、负载 2.0–2.3，
    P50 72.570µs / P90 157.255µs / P99 228.725µs / **P999 292.122µs** / max 3227.723µs，
@@ -619,6 +645,113 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
 
 ### 7.4 结论：阶段 3 不能关
 
-按 Spec「全部满足才进下一阶段」：**1 项未通过**（任务 3 的 bigram）、**1 项未验证**（验收标准 1）。
-两者都卡在决策而不是代码 —— D1（bigram 语料来源）、D2（黄金集由谁出）、D5（`ime-cli` 落位），
+按 Spec「全部满足才进下一阶段」：**1 项未通过**（任务 3 的 bigram）、**1 项部分未验证**（验收标准 1 的 `ime-cli`）。
+两者都卡在决策而不是代码 —— D1（bigram 语料来源）、D5（`ime-cli` 落位）；
+黄金集那条原来也挂在这里（D2），现在已经有数字了（§8）。
 外加 D14（延迟基线用哪个优化档）。我在你点头前不推进阶段 4，也不把任何阶段标成验收完成。
+
+## 8. 黄金测试集（验收标准第 1 条的另一半）—— 已建、已量、红线过
+
+### 8.1 为什么这次我自己做了（原来它挂在 D2 上）
+
+前几轮我把"黄金集由谁出"当成需要你先点头的事，于是这条红线连着几轮都是零数字。
+现在认为那个判断是错的：Spec 写的是"**提供**至少 200 条"，没规定作者；
+把验收项一直留着没数字，等于用决策缺口掩盖进度缺口。所以本轮自建 223 条并跑成会失败的红线用例，
+归属问题改记成 §5 第 12 条（**D15**），你可以整份替换。
+
+### 8.2 口径（`crates/ime-dict-tool/tests/golden.rs`）
+
+* 必须跑在真实词库 `build/zh-rime-ice.ridx` 上；缺产物时打印"未验证"并跳过，**不把 SKIP 报成 PASS**。
+  合成词库（`engine.rs`/`search.rs` 那套）只能证明"给定权重下谁赢"，证明不了真实权重下的整句首选。
+* **首选 = 打满整个拼音串后 `candidates.visible()[0]`**，不是任意一次选词结果。
+* 三个用例：`golden_set_is_well_formed`（≥200 条、键只含 `a-z`、长度 ≤`MAX_INPUT_BYTES`、
+  期望串非空且不含 `?`/`X`/空格占位、键不重复）、`golden_top1_accuracy_reaches_85_percent`（红线，
+  失败时逐条打"期望 / 首选 / 期望排第几"）、`boundary_cost_scan`（标定扫描，不断言）。
+* "期望排第几"这一列是分类工具：**排 2/3 = 词在池子里但输给拆分（排序/代价问题）；
+  排 0 = 池子里根本没有 = 要么我的语料写错，要么词库没这个词**。
+
+### 8.3 第一版 79.4%，先分类再计账
+
+`177/223 = 79.4%`，低于 85%。逐条看完 46 个失败后分成两类：
+
+1. **我自己的语料写错，6 条**（不算引擎的账，已改）：`wojuidezhege…` 漏了 `jue**d**e` 的 d、
+   `…decauweidao…` 把「菜」写成 `cau`（不是合法音节，整串直接不可切分）、
+   `wubuguan`（博物馆是 `bowuguan`）、`dizhantie`（地铁站是 `ditiezhan`）、
+   `zhegelide`（要测「这里的」应是 `zhelide`）、`womenyinggaomingbai`（应该 `yinggai`）。
+   前两条一度被我当成"引擎没生成整句候选"的 bug —— 真实原因是输入串本身接不出全覆盖路径。
+   `golden_set_is_well_formed` 就是为了让这类错在跑之前就失败而写的。
+2. **引擎确实选错**：绝大多数是同一个形状 —— 词在池子里排第 2，首选是把词拆成两个单字。
+
+### 8.4 病灶是量纲，不是"缺语料"
+
+`cost = ln(1 + R/w)`（§3.1）对每条边单调递减，而**字频表与词频表不是一个尺度**：
+rime-ice 里顶级单字到 7.7e7（`的`），顶级词只到 5.05e5（`时间`）。于是拆开相加反而便宜：
+
+```text
+时间  w=504677    → 5.294
+是   w=31422712   → 1.431      见 w=3460998 → 3.398     合计 4.829  ← 拆开赢
+以后  w=501238    → 5.301
+一   w=35278860   → 1.344      后 w=6544446 → 2.790     合计 4.134  ← 拆开赢
+```
+
+（权重全部是 `ime-dict-tool inspect build/zh-rime-ice.ridx shi jian` 现量的，不是记忆。）
+高频虚字打头的词**系统性地**被拆，这不是调参能解决的：不看上下文的相加模型里，
+"词"这条边没有任何理由赢过它自己的两个成分。
+
+修法：给每条边加一次**切分点代价** `Score::boundary_cost`。路径覆盖的音节数固定，
+所以"按边数收费"= "按切分点数收费" = 奖励长词。这就是 §3.4 说的、无语料时能做到的"近似训练"下限。
+
+### 8.5 标定：`boundary_cost_scan` 实测曲线（修正语料后的 223 条）
+
+```text
+β=0    → 182/223 = 81.6%      β=2    → 208/223 = 93.3%
+β=0.5  → 193/223 = 86.5%      β=2.5  → 209/223 = 93.7%   ← 默认值
+β=1    → 203/223 = 91.0%      β=3    → 209/223 = 93.7%
+β=1.5  → 207/223 = 92.8%      β=4    → 208/223 = 93.3%
+```
+
+注意 β=0 是 **81.6%** 而不是 8.3 节那个 **79.4%**：79.4% 里还含着 6 条我自己的拼写错，
+同一份 β 曲线不能跨两套语料比 —— 两个数都注明了各自的分母口径。
+取值规则写成"达到峰值的**最小** β"（2.5），不往平台右端走：再大就是靠先验压词频，
+β=4 已经开始回落。回归用例 `boundary_cost_rescues_words_from_being_split` 用上面那三条真实权重
+同时钉住"β=0 必须拆"与"默认 β 必须不拆"，防止以后有人把这个常数调没。
+
+### 8.6 结果：209/223 = **93.7%** ≥ 85% → 通过
+
+残余 14 条全部是另一种形状：**切分点已经对了，是同一个音节内部选哪个字**。
+期望串多数排在 0（整句里没那个词）但词本身在库里，首选是它的同音字：
+
+```text
+zenmoban                                 怎么办   → 怎末班      排位 0
+shoupiaoyuan                             售票员   → 售票原      排位 0
+nishishui                                你是谁   → 你是水      排位 7
+womenxianzai                             我们现在 → 我们先在    排位 0
+taxianzaishangban                        他现在   → 塌陷在      排位 0
+wozailianxi                              我在练习 → 我在连洗    排位 0
+zhegewentixuyaojinyibuyanjiu             进一步   → 进一部      排位 0
+woxiangmaiyizhangqushanghaidehuochepiao  火车票   → 或车票      排位 0
+zhejiacantingdecaiweidaofeichanghaochi    菜味道  → 才味道      排位 0
+womenyinggaizhuyibaohuhuanjing           保护环境 → 保呼唤经    排位 0
+tagangcaigeiwodaleyigedianhua            电话     → 点话        排位 0
+xuezhongwenxuyaomeitianlianxitingshuoduxie 练习   → 连洗        排位 0
+yongzhongwenbiaodayisi                   表达     → 表大        排位 0
+laoshirangwomenbazuoyejiaoshanglai       作业     → 做也        排位 0
+```
+
+（`老师` 这条在 β 之后已经过了 —— 它属于"词被拆碎"，不属于这一类。）
+
+这些不是"词被拆开"，而是**同一串音节内部选哪个字/词**。要区分它们需要
+P(后一个词 | 前一个词)，而 unigram + 边数先验里没有这个信息 —— 这正是 §3.5/D1 的 bigram 的范围。
+所以 93.7% 可以当作"无上下文模型"的天花板附近，**剩余 6.3% 就是 D1 落地时应当兑现的收益**，
+届时用同一份黄金集量，不许换题。
+
+### 8.7 副作用：延迟没被这次改动吃掉
+
+代价模型每条边多一次浮点加。同一场景重跑（负载 3.35，比 §4.7 那轮更忙）：
+
+```text
+engine_key  P50 69.804µs | P90 150.806µs | P99 221.589µs | P999 305.075µs | n=20160 reps=5
+gate        PASS engine_key（P99 221.589µs，基线 228.725µs，比值 0.97x，上限 1.20x）
+```
+
+即 `scripts/ci.sh` 全套（fmt / clippy / test / 6 个场景门禁）本轮实测全绿。

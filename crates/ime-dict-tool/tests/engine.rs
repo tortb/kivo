@@ -544,7 +544,7 @@ fn a_configured_page_size_is_clamped_into_range() {
         &fx.prefixes,
         EngineConfig {
             page_size: 99,
-            search: ime_core::search::SearchParams::default(),
+            ..EngineConfig::default()
         },
     );
     let out = type_all(&mut e, "nihao");

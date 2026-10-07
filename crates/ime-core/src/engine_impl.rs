@@ -59,6 +59,8 @@ pub struct EngineConfig {
     pub page_size: usize,
     /// 搜索宽度。
     pub search: SearchParams,
+    /// 代价模型参数（切分点代价等）。
+    pub score: Score,
 }
 
 impl Default for EngineConfig {
@@ -66,6 +68,7 @@ impl Default for EngineConfig {
         Self {
             page_size: DEFAULT_PAGE_SIZE,
             search: SearchParams::default(),
+            score: Score::default(),
         }
     }
 }
@@ -211,7 +214,7 @@ impl<'a> PinyinEngine<'a> {
             dict,
             prefixes,
             cfg,
-            score: Score::default(),
+            score: cfg.score,
             input: InlineStr::EMPTY,
             lattice: Box::new(Lattice::new()),
             search: Box::new(Search::new()),
