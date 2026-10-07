@@ -21,13 +21,14 @@
 
 新增 `crates/ime-core/src/`：`segment.rs`（切分，**已完成**）、`prefix.rs`（键前缀集合，**已完成**）、
 `lattice.rs`（格与增量扩展 + 退格账本，**已完成**；原计划的 `snapshot.rs` 被它内部的 `Mark` 取代，见 §2.3/D9）、
-`lm.rs`（unigram/bigram mmap 格式）、
-`score.rs`（代价与惩罚）、`search.rs`（Viterbi+beam）、`arena.rs`（对象池）、
-`keys.rs`（按键状态机）、`engine_impl.rs`（`PinyinEngine` 实现 `ImeEngine` + `catch_unwind`）。
-修改：`lib.rs`（模块表，**已改**）、`dict.rs`（给 `Block` 加 `base()`，**已改**，不动格式）、
+`score.rs`（代价模型 + `Transition` 预留口子，**已完成**）、
+`search.rs`（Viterbi + beam，**已完成**）、`lm.rs`（bigram mmap 格式，未开始）、
+`keys.rs`（按键状态机）、`engine_impl.rs`（`PinyinEngine` 实现 `ImeEngine` + `catch_unwind`）、
+`arena.rs`（对象池，等计数分配器一起做）。
+修改：`lib.rs`（模块表，**已改**）、`dict.rs`（给 `Block` 加 `base()`、加 `entry_in_block()`，**已改**，不动格式）、
 `crates/ime-bench/`（新增 `engine_key` 场景与门禁）、`scripts/ci.sh`。
-新增测试：`crates/ime-dict-tool/tests/prefixes.rs`、`crates/ime-dict-tool/tests/lattice.rs`（合成词库进 CI；
-真实词库存在时额外打印度量）。
+新增测试：`crates/ime-dict-tool/tests/prefixes.rs`、`crates/ime-dict-tool/tests/lattice.rs`、
+`crates/ime-dict-tool/tests/search.rs`（合成词库进 CI；真实词库存在时额外打印度量）。
 不碰 `ime-frontend-*` / `ime-ui` / `ime-settings` / `ime-config`，也不改词库二进制格式（阶段 2 已冻结）。
 
 ### 0.3 风险点
@@ -230,9 +231,68 @@ Spec 任务 2 写的是"退格通过保存每步状态快照回退"。字面做�
 `ime-lattice-{pid}.ridx` 共用路径，先跑完的把别人正在 mmap 的文件删了 → `NotFound`。
 改成带进程内自增序号的唯一路径。断言本身没动。
 
-## 3–4. 语言模型 / 搜索
+## 3. 代价模型 + 搜索（任务 3 的 unigram 部分 / 任务 4）—— 已完成到"无 bigram"为止
 
-未开始。开工前需要 §5 的 D1（bigram 语料来源）有结论。
+### 3.1 `score.rs`：代价而不是概率
+
+`cost = ln(1 + reference / (weight + 1))`，单调递减、恒正、`weight = 0` 不炸。
+分母**没有**取语料总权重：阶段 2 冻结的格式里没有这个统计量，要拿就得扫 937,467 条（D1）。
+所以先用经验上界 `DEFAULT_REFERENCE_WEIGHT = 1e8`（rime-ice 顶级词权重在千万量级）。
+这条只影响绝对刻度，不影响同键内的排序，但**会影响"拆成两个词 vs 合成一个词"的分界**，
+真 LM 落地后换成对数域真实 unigram，接口形状不变。
+
+上下文分数留了 Spec 要求的口子：`trait Transition { fn transition_cost(&self, prev: Option<WordRef>, cur: WordRef) -> Cost }`
+＋零实现 `NoContext`。`lm.rs` 只需实现这个 trait，搜索层一行不改。
+
+### 3.2 `search.rs`：Viterbi + beam，以及 `'` 的 ε 转移
+
+`f[pos]` = 到该字节位置代价最小的至多 `beam` 个假设（升序）；位置升序推进，
+每条边把前驱扩展成终点的候选。`beam=32`、`alternatives=6` 都可配（越界值**夹到上限**而不是报错，
+配置界面要回显有效值）。固定 33 KB，`run` 期间零堆分配。
+
+**设计上必须处理的一件事**：格子里不会出现跨 `'` 的边（§2.1 的模块头就立了这条），
+可用户打 `xi'an` 恰恰是要「西安」。如果搜索严格按字节位置推进，`xi'an` 就接不成整句了。
+解法是给 `'` 一条**零代价的 ε 转移**（位置 `p` 若指向 `'`，`p+1` 直接继承 `p` 的假设）。
+于是（`crates/ime-dict-tool/tests/search.rs` 实测）：
+
+| 输入 | 可选解 | 结果 |
+|---|---|---|
+| `xian` | 先 / 西安 都在格里 | 西安（权重 800000 > 700000） |
+| `xi'an` | 「先」需要覆盖 5 字节的音节 → 无边 | 西安（ε 跨过引号） |
+
+这条区分很关键：**手动分隔符不排除合法词，只排除"把两个音节黏成一个音节"的误读**。
+顺带修正 §2.4 的说法 —— 引号砍掉的是**格子的边**，不是词本身。
+
+### 3.3 真实词库上的整句度量（load 1.7，unigram only，无 bigram）
+
+| 输入 | unigram 首选 | 步数 | 代价 | 宽 beam 考察边 | 窄 beam(1) 考察边 |
+|---|---|---|---|---|---|
+| `woxiangqushanghaikanbing` | 我想去上还看并 | 7 | 18.76 | 981 | 181 |
+| `chongqinghangbanka` | 重庆航班卡 | 3 | 17.02 | 483 | 93 |
+| `wodeshoujizainale` | 我的手机在那了 | 6 | 15.23 | 507 | 97 |
+| `jintianqibucuo` | 今天起不错 | 3 | 13.50 | 602 | 117 |
+| `woxihuanchifan` | 我喜欢吃饭 | 2 | 11.39 | 600 | 205 |
+| `zhongguorenmin` | 中国人民 | 2 | 10.12 | 385 | 129 |
+
+（"对不对"这里**不下结论** —— 我没有黄金测试集，`jintianqibucuo` 这类串本身就有歧义，
+把它判成错的是我自己的语感而不是证据。判定留给 §5 D2。）
+
+三条读出来的结论：
+1. **剪枝省的是 3–5 倍工作量，不改变最优解**（unigram 下逐位置最优 = 全局最优，
+   测试 `pruning_does_not_change_the_optimum_under_a_context_free_cost` 就断言这个等号）。
+   注释里写明：**bigram 落地后这条必须放宽成 `≥`**，否则就是模型变了而断言没跟上。
+2. **最短路径不是目标，但"词组吃掉单字"确实生效了**：6 条里 4 条只花 2–3 步，
+   `woxiangqushanghaikanbing` 花 7 步 —— 说明 `shang hai` 没被合并成「上海」，
+   unigram 权重不足以选出跨词边界的组合。这正是 D1（bigram 语料）阻塞的**具体形态**：
+   unigram 能保证"词组优先于单字"，保证不了"这一处该断在哪"。
+   黄金测试集 85% 这条红线在 unigram-only 下大概率达不到。
+3. 整句搜索的工作量上限 ≈ 边数（几百到一千），仍是常数级 —— 与 §2.2 的结论一致。
+
+### 3.4 语言模型（任务 3）状态
+
+unigram **已实现**（就是 §3.1 的近似训练口径）。bigram 的 mmap 格式与 `lm.rs` **未开始**，
+阻塞在 D1 的语料来源；octagram `.gram` 的调研也还没做（Spec 只要求写结论、不要求兼容）。
+`Dict` 为此补了 `entry_in_block(base, index)`（按格的边坐标取回词条文本），格式未动。
 
 ## 5. 我替你做了的临时决定（随时可推翻）
 
@@ -260,13 +320,19 @@ Spec 任务 2 写的是"退格通过保存每步状态快照回退"。字面做�
    正确性由"增量 == 全量重建逐字节一致"的用例在合成与真实词库上双重守住（§2.4）。
    若你坚持字面快照，需要另立内存预算。
 
+7. **D10（新，来自 §3.2）Spec 的"每音节备选 ≤6"我按"每个位置往下传 ≤6 个前驱假设"实现**：
+   另一种读法是"每个音节跨度最多 6 条边"（那是格子里 `MAX_EDGES_PER_SPAN = 8` 管的范围）。
+   两种都自洽，取前者是因为它和 `beam` 是同一维度（都是 DP 宽度），参数含义不打架；
+   越界值现在是**夹到上限**而不是报错，阶段 8 的配置界面要回显有效值。**待确认**。
+
 ## 6. 已知问题（本阶段进行中）
 
 1. 切分层没做任何频度惩罚，`xia n` 与 `xian` 目前是**平权**的，排序完全依赖尚未实现的搜索层。
 2. `edges_at` 的二分查找未实测；若阶段 3 末的引擎延迟显示切分占比可观，再加首字母索引。
 3. `ê` 作为表内唯一多字节音节，在纯 ASCII 键盘输入下永远匹配不到，等若占位（继承阶段 2 §7.3 的待确认项）。
-4. **格子的延迟未测**。本轮 load average 4.28（附录 A 要求注明负载），只留了工作量度量（§2.4）；
-   真实 P50/P99 要等 `search.rs` 落地后以 `engine_key` 场景一起在安静机器上跑，现在给数字就是假证据。
+4. **格子与搜索的延迟未测**，只有工作量度量（§2.4、§3.3）。按键路径 `process_key` 还没接线，
+   量"建一格 + 跑一次 DP"的孤立耗时会给出误导性的好数字；
+   真实 P50/P99 要等 `keys.rs` + `engine_impl.rs` 落地后以 `engine_key` 场景在安静机器上跑。
 5. `MAX_EDGES_PER_POS = 64` 在真实整句上已到 39（§2.4 结论 3）。阶段 4 开模糊音后大概率撞上限，
    届时 `dropped_edges` 就是候选质量的直接代价 —— 需要回头调容量或改成"按 LM 分数裁剪"，
    而不是像现在这样按块内权重顺序取前 8 条。

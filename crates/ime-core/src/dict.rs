@@ -713,6 +713,17 @@ impl Dict {
         })
     }
 
+    /// 按 `(块偏移, 块内序号)` 取回词条：格子的边就是用这对坐标引用词条的。
+    ///
+    /// 块内记录是变长的，只能顺序走到第 `index` 条。`index` 的实际上界是
+    /// [`crate::lattice::MAX_EDGES_PER_SPAN`]（个位数），不构成按键路径负担。
+    #[must_use = "查询结果需要被使用"]
+    pub fn entry_in_block(&self, base: u32, index: u8) -> Option<Entry<'_>> {
+        self.block_at(usize::try_from(base).ok()?)?
+            .iter()
+            .nth(usize::from(index))
+    }
+
     /// 词条块（`u16` 条数 + 记录）。
     #[must_use = "查询结果需要被使用"]
     pub fn block_at(&self, offset: usize) -> Option<Block<'_>> {
