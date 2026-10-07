@@ -201,7 +201,7 @@ pub struct PinyinEngine<'a> {
 }
 
 impl<'a> PinyinEngine<'a> {
-    /// 装配引擎。格子、搜索表、候选池在这里一次分配（约 300 KB，别放栈上）。
+    /// 装配引擎。格子、搜索表、候选池在这里一次分配（`Lattice` 一个实例实测 262 KB，别放栈上）。
     #[must_use = "引擎需要被使用"]
     pub fn new(dict: &'a Dict, prefixes: &'a KeyPrefixes) -> Self {
         Self::with_config(dict, prefixes, EngineConfig::default())

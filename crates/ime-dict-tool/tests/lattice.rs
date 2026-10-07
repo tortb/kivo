@@ -202,7 +202,10 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
         b"chongqinghangbanka",
         b"wodeshoujizainale",
     ];
-    println!("真实词库格子度量（beam 之前的工作量）：");
+    println!(
+        "真实词库格子度量（beam 之前的工作量），Lattice 实例大小 {} KB：",
+        size_of::<Lattice>() / 1024
+    );
     for input in cases {
         let mut fresh = Box::new(Lattice::new());
         let rebuilt = fresh.rebuild(&dict, &prefixes, input);
@@ -212,12 +215,14 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
         let mut max_lookups = 0usize;
         let mut total_lookups = 0usize;
         let mut dropped_states = 0usize;
+        let mut prefix_rejects = 0usize;
         let mut dropped_edges = 0usize;
         for i in 1..=input.len() {
             let stats = step.extend(&dict, &prefixes, &input[..i]);
             max_lookups = max_lookups.max(stats.lookups);
             total_lookups += stats.lookups;
             dropped_states += stats.dropped_states;
+            prefix_rejects += stats.prefix_rejects;
             dropped_edges += stats.dropped_edges;
             assert!(
                 stats.lookups <= LOOKUP_BOUND,
@@ -240,7 +245,7 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
             .unwrap_or(0);
         assert!(widest <= MAX_EDGES_PER_POS, "每列出边上限被打破");
         println!(
-            "  {:<24} 长度 {:>3} 边 {:>5} 最宽列 {:>3} 查表合计 {:>5} 每键峰值 {:>3} 丢状态 {:>5} 丢边 {:>5}",
+            "  {:<24} 长度 {:>3} 边 {:>5} 最宽列 {:>3} 查表合计 {:>5} 每键峰值 {:>3} 容量丢状态 {:>4} 前缀集省查表 {:>6} 丢边 {:>5}",
             String::from_utf8_lossy(input),
             input.len(),
             edges,
@@ -248,6 +253,7 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
             total_lookups,
             max_lookups,
             dropped_states,
+            prefix_rejects,
             dropped_edges,
         );
     }

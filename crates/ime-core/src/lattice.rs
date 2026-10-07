@@ -17,7 +17,7 @@
 //! 退格同样不重建：位置 `p` 的内容只依赖 `buf[..p]`。但"以 pos 为终点"的边
 //! 存在于**起点列**里（列号 < pos），所以回退必须精确撤销，不能只回退 `tail`。
 //! 每个终点记下"我给哪些起点列贡献了几条边"（[`Mark`]），按终点倒序回退即可 LIFO 撤销。
-//! 每终点的可能起点数有硬上界（窗口 7 × 状态 9 = 63），所以 [`MAX_MARKS_PER_POS`] = 64
+//! 每终点的可能起点数有硬上界（窗口 7 × 状态 17 = 119），所以 [`MAX_MARKS_PER_POS`] = 128
 //! 不可能溢出；真溢出（说明上面推导错了）则置 `dirty`，下次 extend 整体重建 ——
 //! 宁可慢一次，也不带着错的账继续走。
 //!
@@ -46,13 +46,19 @@ pub const COLUMNS: usize = MAX_INPUT_BYTES + 1;
 /// 一条边最多跨多少个音节，与词库单条目上限一致（更长的键根本不存在）。
 pub const MAX_SPAN_SYLLABLES: usize = crate::dict::MAX_SYL_PER_ENTRY;
 /// 单个位置保留的前缀状态数，决定每键查表次数。
-pub const MAX_STATES_PER_POS: usize = 8;
+///
+/// 一列里的状态数**恰好等于还能往这儿起头的起点数**（一个起点在一列上至多一个状态：
+/// `[start..end)` 的音节序列是唯一确定的）。所以这个数就是"多长的输入会被截断"：
+/// 24 字母 / 12 音节的句子在末尾几列需要 10 个以上的起点，旧的 8 必然丢
+/// （实测 `woxiangqushanghaikanbing` 在 8 槽下丢 38 个前缀，见 `docs/phase-3.md` §6.6）。
+/// 16 覆盖到 32 字母输入的全部起点，且每键查表上界只从 63 涨到 119（仍是常数级）。
+pub const MAX_STATES_PER_POS: usize = 16;
 /// 单个起点保留的出边数。
 pub const MAX_EDGES_PER_POS: usize = 64;
 /// 一个拼音键只取权重最高的前这么多条词条进格（块本身已按权重降序）。
 pub const MAX_EDGES_PER_SPAN: usize = 8;
-/// 见模块头：`MAX_SYLLABLE_BYTES × (MAX_STATES_PER_POS + 1)` 的ceil。
-pub const MAX_MARKS_PER_POS: usize = 64;
+/// 见模块头：`MAX_SYLLABLE_BYTES × (MAX_STATES_PER_POS + 1)` 的 ceil = 7 × 17 = 119。
+pub const MAX_MARKS_PER_POS: usize = 128;
 
 /// 一条边：从某起点到 `to`，指向词库 `(块偏移, 块内序号)` 处的一条词条。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,8 +124,13 @@ const NO_MARK: Mark = Mark { start: 0, n: 0 };
 pub struct ExtendStats {
     /// 本次真正发出的词库查表次数。
     pub lookups: usize,
-    /// 因每位置状态数上限被丢掉的前缀数。
+    /// **预算容量**丢掉的前缀数：跨度音节数超上限、或该位置 `MAX_STATES_PER_POS` 个槽位已满。
+    /// 这才是候选质量的直接损失，与下面的 `prefix_rejects` 不是一回事。
     pub dropped_states: usize,
+    /// 前缀集合判定"再接下去也不可能成词"而停下的次数。
+    /// 这是**省掉一次查表的收益**，不是丢弃候选：以前它和 `dropped_states` 混在一个
+    /// 计数里，导致 §6.6 那句"dropped_states 非零说明容量这条路被走过"其实不成立。
+    pub prefix_rejects: usize,
     /// 因每键/每列出边上限被丢掉的词条数。
     pub dropped_edges: usize,
     /// 本次是纯退格（只撤销，没重算）。
@@ -324,7 +335,7 @@ impl Lattice {
 
         // 前缀集合是**必要条件**：它说不可能时精确查表一定也没有，直接省一次查表。
         if !ctx.prefixes.extendable(key) {
-            stats.dropped_states += 1;
+            stats.prefix_rejects += 1;
             return;
         }
         stats.lookups += 1;
