@@ -29,6 +29,7 @@ pub mod candidate;
 pub mod dict;
 pub mod engine;
 pub mod engine_impl;
+pub mod fuzzy;
 pub mod input;
 pub mod lattice;
 mod mmap;
