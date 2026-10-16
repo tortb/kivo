@@ -1,28 +1,28 @@
 {
   "report_version": 1,
   "scenario": "engine_key",
-  "generated_at_unix_secs": 1791352513,
+  "generated_at_unix_secs": 1792157072,
   "host": {
     "cpu_model": "Intel(R) Core(TM) i3-8100 CPU @ 3.60GHz",
     "cores": 1,
     "platform": "linux-x86_64",
     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
     "load_avg": [
-      2.25,
-      1.46,
-      1.35
+      1.33,
+      1.39,
+      1.62
     ],
-    "commit": "213c4fb"
+    "commit": "63a6e9d"
   },
   "stats": {
-    "p50_ns": 72570,
-    "p90_ns": 157255,
-    "p99_ns": 228725,
-    "p999_ns": 292122,
-    "max_ns": 3227723,
-    "mean_ns": 79350,
-    "samples": 20160,
-    "total_samples": 100800,
+    "p50_ns": 90658,
+    "p90_ns": 215473,
+    "p99_ns": 343049,
+    "p999_ns": 460150,
+    "max_ns": 3147048,
+    "mean_ns": 105025,
+    "samples": 20274,
+    "total_samples": 101370,
     "dropped_samples": 0,
     "reps": 5
   },
@@ -31,5 +31,5 @@
     "p99_ns_max": 2000000,
     "min_samples": 10000
   },
-  "notes": "引擎按键场景，词库 build/zh-rime-ice.ridx，负载 10 句 / 每轮 448 键（字母与退格各半），最长串 42 字母, reps=5"
+  "notes": "引擎按键场景，词库 build/zh-rime-ice.ridx，负载 12 句 / 每轮 654 键（字母与退格各半），最长串 58 字母, reps=5"
 }

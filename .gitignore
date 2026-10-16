@@ -1,6 +1,7 @@
 /target
 /crates/*/target
 /bench-results/current/
+/bench-results/current-release/
 *.pidb
 *.trace
 .DS_Store

@@ -61,7 +61,7 @@ if [[ "${1:-}" != "--quick" ]]; then
 fi
 
 echo
-echo "== 延迟分布采集与红线门禁 =="
+echo "== 延迟分布采集与红线门禁（debug + release 两档）=="
 # 词库场景需要离线构建产物；缺文件时明确标为「未验证」，不伪造通过。
 DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
 SCENARIOS=(placeholder_engine_key latency_collector_overhead)
@@ -71,11 +71,25 @@ else
   echo "! 未验证：$DICT 不存在，跳过 dict_* 三个场景与 engine_key（真引擎按键需要词库）"
   echo "  （先 scripts/fetch-rime-ice.sh && cargo run -q -p ime-dict-tool -- build --report build/zh-rime-ice-report.txt）"
 fi
-for scenario in "${SCENARIOS[@]}"; do
-  step "run $scenario" "${CPU_PIN[@]}" cargo run -q -p ime-bench -- run --scenario "$scenario"
-done
-for scenario in "${SCENARIOS[@]}"; do
-  step "gate $scenario" "${CPU_PIN[@]}" cargo run -q -p ime-bench -- gate --scenario "$scenario"
+# D14 于 2026-10-16 定为 C 案：两档都跑、各留一份基线。
+# debug 沿用 bench-results/baseline/（阶段 1/2 已签字口径的来源），release 用 bench-results/baseline-release/。
+# 分目录是因为门禁比的是"P99 相对劣化"，跨优化档比大小得到的数字没有任何意义。
+for profile in debug release; do
+  if [[ "$profile" == "release" ]]; then
+    BENCH=(cargo run -q --release -p ime-bench)
+    CUR=bench-results/current-release
+    BASE=bench-results/baseline-release
+  else
+    BENCH=(cargo run -q -p ime-bench)
+    CUR=bench-results/current
+    BASE=bench-results/baseline
+  fi
+  for scenario in "${SCENARIOS[@]}"; do
+    step "run[$profile] $scenario" "${CPU_PIN[@]}" "${BENCH[@]}" -- run --scenario "$scenario" --out "$CUR"
+  done
+  for scenario in "${SCENARIOS[@]}"; do
+    step "gate[$profile] $scenario" "${CPU_PIN[@]}" "${BENCH[@]}" -- gate --scenario "$scenario" --current "$CUR" --baseline "$BASE"
+  done
 done
 
 echo

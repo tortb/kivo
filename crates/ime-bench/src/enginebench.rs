@@ -26,12 +26,13 @@ use crate::report::LatencyStats;
 /// 负载句子：真实拼音串、无分隔符（模拟正常连打）。
 ///
 /// 只统计字母数（可直接核实），不手写音节数——音节切分是引擎自己的事，
-/// 手工标注一旦写错就成了报告里的假数字。
+/// 手工标注一旦写错就成了报告里的假数字。按键数与最长串长度由 [`workload`] 现算并写进报告备注。
 ///
-/// **注意覆盖范围**：最长一条 42 字母 ≈ 15 音节，所以本场景**没有**覆盖到 Spec
-/// 「整句 20 个音节以内」声明的上界；补齐这段要同时重采基线（负载一变，
-/// 拿旧基线比大小就失效），过程与取舍见 `docs/phase-3.md` §13（决策项 D19）。
-/// 按键数与最长串长度由 [`workload`] 现算并写进报告备注，不手写。
+/// **覆盖到 Spec 声明的上界**（D19 于 2026-10-16 定为 B 案）：最后两条是为「整句 20 个音节以内」
+/// 补的长串——按预期读法分别是 20 与 16 音节（45/58 字母），补上之前最长只有 42 字母 ≈15 音节，
+/// 也就是 16–20 音节这一段从没被门禁采过（`docs/phase-3.md` §13）。
+/// 音节数不写进断言，因为那要引擎自己切；这里只保证**长度分布**覆盖到上界，
+/// 并由 [`sentences_hit_dict`] 自证每条都能查出候选（查不到就返回 `None`，整条场景标未验证）。
 pub const SENTENCES: &[&str] = &[
     "zhongguorenmin",
     "jintianqibucuo",
@@ -43,6 +44,9 @@ pub const SENTENCES: &[&str] = &[
     "womenxuyaozaijingjishang",
     "jintianxiawomenyiqiqucantingchifan",
     "xiwangninengbangwochakanxiazhouriqideanpai",
+    // 以下两条 = 16–20 音节档，专门用来覆盖 Spec 的上界
+    "jintianxiawomenyiqiqucantingchifanranhousanbu",
+    "xiwangninengbangwochakanxiazhouriqideanpaishangwushijianma",
 ];
 
 const BACKSPACE: KeyEvent = KeyEvent {

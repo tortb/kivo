@@ -46,7 +46,7 @@ crates/
   ime-settings/        设置 GUI + 托盘（独立进程）
   ime-bench/           延迟采集器、基准与红线门禁
 docs/phase-N.md        每阶段的决策与已知问题
-bench-results/         基准基线与历史报告（CI 比对用）
+bench-results/         基准基线与历史报告（debug 档在 baseline/，release 档在 baseline-release/）
 scripts/ci.sh          本地 CI：架构守卫 + fmt + clippy + test + 基准 + 红线
 ```
 
@@ -63,7 +63,10 @@ bash scripts/ci.sh --quick            # 跳过 criterion，只跑延迟红线
 ```sh
 cargo run -p ime-bench -- list
 cargo run -p ime-bench -- run --scenario placeholder_engine_key
-cargo run -p ime-bench -- gate                  # 与 bench-results/baseline 比对
+cargo run -p ime-bench -- gate                  # 与 bench-results/baseline 比对（debug 档）
+cargo run --release -p ime-bench -- gate \
+  --current bench-results/current-release --baseline bench-results/baseline-release
+                                               # release 档；两档基线分开存，跨档比大小没有意义
 cargo run -p ime-bench -- promote               # 认可当前结果为新基线
 # 人为注入 3ms 延迟，验证红线会真的让 CI 失败：
 cargo run -p ime-bench -- run --inject-sleep-us 3000 --out bench-results/verification/injected
