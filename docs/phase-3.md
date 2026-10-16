@@ -567,6 +567,30 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
     我本轮**没动**基线、阈值和场景定义，只把数字记下来。另一条不需要决策的出路是 D14 选 B（整体 release 档），
     那时这一项自动消失。
 
+14. **D16（新，来自 §10）门禁的可复现性策略**：完整的选项 A–D 与我的判读在 §10 末尾，这里只做登记。
+    一句话版本：这台 4 核机器负载一高，`dict_mmap_open` 这类页缓存敏感场景就会假红（本轮涨 2.16–3.61x，
+    而它一行代码都没动），"随时能跑 CI"这个默认前提已经不成立。我倾向 **A（只在低负载窗口跑门禁）+ D（红了走
+    §10 的取证流程人工判读）**，且**没有**用"重采基线 / 调宽 20% / 摘场景"任何一条让 CI 变绿的路。**等你定。**
+
+15. **D18（新，来自 §11）bigram 到底要不要外部语料 —— 现在这条决策有数字了**：
+    §11 把 Spec 任务 3 的字面方案（"数据可由词库权重近似训练"）实现完并量过了，结论是负的
+    （黄金集 96.0% → 94.6%，P99 3.03ms 越过 2ms 红线），因为词库内部证据**不含真正的上下文统计量**。
+    四条路：
+    A) **维持现状**：bigram 默认关，阶段 3 的"语言模型"只兑现 unigram + β 先验，残余 9 条同音字错误（4.0%）不追。
+       代价：Spec 任务 3 这一项在本阶段永远记「未通过」，你要在验收时接受它。
+    B) **引入外部语料**训练真 bigram。接法已经就绪（`.bgram` 格式、mmap 加载、`Transition` 装配、
+       dict_crc32 校验、零分配证明全在），换的只是 build 期那一步。代价是三笔：
+       语料许可（万象 CC-BY-4.0 要署名，与路线 A 的 GPL-3.0 兼容性需单独确认，见 §3.5）、
+       体积/内存（10 MB 档才谈得上，398 MB 那档与"内存有界 + 2ms P99"冲突）、
+       以及**必须同时删掉 `DEFAULT_BOUNDARY_COST`** 重新标定，否则两个先验互相掩盖、正确率没法归因（§8.5）。
+    C) **用黄金集或用户数据自建语料**：223 条能给出的词对数量与词库自训同一量级（每句只贡献若干对），
+       而词库自训已经证明"证据稀疏 + 由词本身存在构成"会倒赔，本阶段不可行；用户数据要到阶段 5 才有。
+    D) **改接 octagram `.gram`**：格式已调研（§3.5），但它按**汉字文本**建 key、我们按**音节 id**，
+       要再加一层文本→词条坐标的映射，工作量比 B 更大，许可问题一样要单独确认。
+    我的倾向：**A 作为阶段 3 的收口，B 作为独立立项**（在阶段 5 之后或单独一批）——
+    §11 的证据说明关键不是"有没有 bigram"而是"有没有真实上下文统计量"，在拿到语料之前继续往里投代码就是空转。
+    我不会替你选：默认关的状态就是"等这个决策"的落位，随时可以按 B 或 D 接上而不改运行期。
+
 ## 6. 已知问题（本阶段进行中）
 
 1. 切分层没做任何频度惩罚，`xia n` 与 `xian` 目前是**平权**的，排序完全依赖尚未实现的搜索层。
@@ -623,7 +647,8 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
 | 2 | 音节格 + 增量构建 + 退格回退 | **通过**，退格实现方式偏离（**D9**：账本 ≠ 字面快照） | `lattice.rs`：`incremental_build_is_identical_to_rebuild`、`real_dict_lattice_matches_rebuild_and_stays_inside_budget`、`per_key_lookups_stay_inside_the_derived_bound`、`apostrophe_blocks_edges_from_crossing_it`、`unsegmentable_input_yields_an_empty_lattice_without_panicking` |
 | 3 | 语言模型 unigram + bigram（mmap） | unigram **通过**；**bigram 未通过（已实现并实测，结论为负，见 §11）**；octagram 调研 **通过** | unigram 口径见 §3.1，`score.rs`：`cost_decreases_as_weight_increases`、`phrase_is_cheaper_than_its_two_halves`、`no_context_adds_nothing`（后者就是给 n-gram 预留的空实现）、
 `boundary_cost_rescues_words_from_being_split`（用真实权重钉住"碎拆"病灶与先验的修复）；
-切分点先验见 §3.4 与 §8；bigram 阻塞在 **D1**；调研见 §3.5 |
+切分点先验见 §3.4 与 §8；bigram **不再阻塞**——已按 Spec 字面实现并实测为负（−1.4 个百分点、P99 3.03ms 越线），
+故默认关，证据见 §11，后续走向是 **D1/D18**；调研见 §3.5 |
 | 4 | Viterbi + beam，beam=32 / 每音节备选≤6 均可配置 | **通过**（"≤6"的读法待确认 **D10**） | `search.rs`：`pruning_does_not_change_the_optimum_under_a_context_free_cost`、`out_of_range_params_are_clamped_not_rejected`、`real_dict_sentences_convert_and_pruning_is_monotone`、`longest_words_cover_the_whole_sentence`、`apostrophe_reaches_the_two_syllable_word_but_not_the_glued_one` |
 | 5 | 候选生成：首页 7 条优先、翻页再算、整句/词组/单字、词组优先于单字 | **通过**（整句与词组同文本时去重 = **D11**） | `engine.rs`：`phrases_come_before_single_chars`、`every_letter_appends_and_refreshes_the_first_page`、`singles_carry_the_pinyin_they_consumed_as_comment`、`paging_moves_within_bounds_and_keeps_the_composition`、`a_configured_page_size_is_clamped_into_range` |
 | 6 | 热路径零堆分配（计数分配器证明） | **通过** | `no_alloc.rs`：`steady_key_pressing_allocates_nothing` —— 先自证计数器看得见 `commit` 的分配，再断言 50 轮稳态增量 = 0。口径限定（"未发生上屏提交的路径"）见 §5 第 2 条 |
@@ -664,20 +689,26 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
   按键路径上没有任何 `File`/`read` 调用（词库在 `Dict::open` 时就 mmap 完）。
 - 「绝不吞键」（0.2-1）：panic → 直通（7.1-8）；直通分支输出干净性由 fuzz 逐键断言。
 - 0.5 通用交付：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
-  `cargo test --workspace` 全绿（实测：**ime-core 51 个单测、ime-bench 21 个、
-  ime-dict-tool 集成 45 个 = engine 24 + search 7 + lattice 6 + prefixes 2 + roundtrip 1 +
-  fuzz_keys 1 + no_alloc 1 + golden 3**，另有 ime-dict-tool 单测 7 个、其余 crate 若干骨架单测，
-  0 failed），基准结果已入库 `bench-results/`。
+  `cargo test --workspace` 全绿（本轮提交 `3d7638f` 之后重新跑过，三条命令退出码都是 0，0 failed）。
+  用例分布按**源码里 `#[test]` 属性逐个点数**（这个口径随仓库可复核，不依赖某一次运行的输出）：
+  `ime-core/src` 55、`ime-dict-tool/tests` 61、`ime-dict-tool/src` 8、`ime-bench/src` 21、
+  其余骨架 crate 各 1–2（`ime-ui` / `ime-frontend-wayland` / `ime-frontend-ibus` / `ime-settings`），合计 150。
+  其中阶段 3 本轮新增的是 `ime-dict-tool/tests/bigram.rs` 的 13 个、`golden.rs` 的 OFF/ON 对照、
+  以及 `no_alloc.rs` 挂上 bigram 后的稳态零分配用例。基准结果已入库 `bench-results/`。
   **但门禁数字这一项本轮是红的**：`dict_mmap_open` 与 `dict_query_warm` 两个场景在高负载下判成劣化，
   取证与判读见 §10 —— 那是阶段 2 的度量口径问题，不是本阶段代码回归（相关代码一行没动）。
 
 ### 7.4 结论：阶段 3 不能关
 
-按 Spec「全部满足才进下一阶段」：**只剩 1 项未通过 —— 任务 3 的 bigram**（验收清单里唯一的红字）。
-它卡在 D1（语料来源）上，而 D1 是真决策：要外部数据（万象 398 MB 那一档不可用，见 §3.5）或自训语料，
-不是我能替你在许可证与内存预算之间选的。
-原来同样挂着的 `ime-cli`（D5）与黄金集（D2）本轮都已经变成有工件、有数字的项（§8、§9）。
-外加 D14（延迟基线用哪个优化档）。我在你点头前不推进阶段 4，也不把任何阶段标成验收完成。
+按 Spec「全部满足才进下一阶段」：**未通过的还是那 1 项 —— 任务 3 的 bigram**（验收清单里唯一的红字），
+但它的性质本轮变了：从"卡在 D1 上、一个数字都没有"变成"按 Spec 字面实现完、两条硬数字都量了、结论是这条路亏本"
+（§11.2：黄金集 96.0% → 94.6%，P99 3.03ms 越过 2ms 红线）。
+所以现在的红字是**我给出的否定证据**，不是进度缺口；要不要为那 4.0% 的同音字收益去拿外部语料，
+是 **D18** 的四选一（含"接受现状、本阶段就此收口"），涉及许可证与内存预算，我不替你选。
+
+原来同样挂着的 `ime-cli`（D5）与黄金集（D2）本轮之前就已经是有工件、有数字的项（§8、§9）。
+另外两项待你定：D14（延迟基线用哪个优化档）与 D17（相对门禁余量只剩 1.18/1.20，本轮已翻成 1.21x 红）。
+我在你点头前不推进阶段 4，也不把任何阶段标成验收完成。
 
 ## 8. 黄金测试集（验收标准第 1 条的另一半）—— 已建、已量、红线过
 
