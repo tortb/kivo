@@ -19,6 +19,7 @@ use ime_core::bigram::Bigram;
 use ime_core::dict::Dict;
 use ime_core::engine::ImeEngine;
 use ime_core::engine_impl::{EngineConfig, PinyinEngine};
+use ime_core::fuzzy::{FuzzyConfig, FuzzyTable, GroupRule};
 use ime_core::input::{Key, KeyEvent, Modifiers};
 use ime_core::lattice::MAX_INPUT_BYTES;
 use ime_core::output::EngineOutput;
@@ -305,6 +306,19 @@ fn pool_with<'a>(
     boundary: Cost,
     bigram: Option<&'a Bigram>,
 ) -> (String, Vec<String>) {
+    pool_arm(dict, prefixes, pinyin, boundary, bigram, None)
+}
+
+/// 真正干活的那条翻页版：**掉幅的成因分类**要用"期望串还在不在候选池里"这个信息，
+/// 只看首选分不出"排到后面"和"根本没进候选"，而这两者的修法完全不同。
+fn pool_arm<'a>(
+    dict: &'a Dict,
+    prefixes: &'a KeyPrefixes,
+    pinyin: &str,
+    boundary: Cost,
+    bigram: Option<&'a Bigram>,
+    fuzzy: Option<&'a FuzzyTable>,
+) -> (String, Vec<String>) {
     let cfg = EngineConfig {
         score: Score {
             boundary_cost: boundary,
@@ -314,6 +328,7 @@ fn pool_with<'a>(
     };
     let mut engine = PinyinEngine::with_config(dict, prefixes, cfg);
     engine.attach_bigram(bigram);
+    engine.attach_fuzzy(fuzzy);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(KeyEvent::press(Key::from_char(c), Modifiers::NONE, 0));
@@ -426,6 +441,21 @@ fn top1_with(
     boundary: Cost,
     bigram: Option<&Bigram>,
 ) -> String {
+    top1_arm(dict, prefixes, pinyin, boundary, bigram, None)
+}
+
+/// 真正干活的那条路：两个可选装配（bigram / 模糊音）都能挂上去。
+///
+/// 两个参数都传 `None` 时，走的就是阶段 3 已验收的那条路径，一行都不多 ——
+/// 标量扫描要的比较必须是"同一条路只多挂一个东西"，否则数字没法归因。
+fn top1_arm(
+    dict: &Dict,
+    prefixes: &KeyPrefixes,
+    pinyin: &str,
+    boundary: Cost,
+    bigram: Option<&Bigram>,
+    fuzzy: Option<&FuzzyTable>,
+) -> String {
     let cfg = EngineConfig {
         score: Score {
             boundary_cost: boundary,
@@ -435,6 +465,7 @@ fn top1_with(
     };
     let mut engine = PinyinEngine::with_config(dict, prefixes, cfg);
     engine.attach_bigram(bigram);
+    engine.attach_fuzzy(fuzzy);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(KeyEvent::press(Key::from_char(c), Modifiers::NONE, 0));
@@ -444,6 +475,33 @@ fn top1_with(
         .first()
         .map(|x| x.text.as_str().to_string())
         .unwrap_or_default()
+}
+
+/// 只开 Spec 默认那两组（鼻音 + 平翘舌），惩罚按给定值 —— 扫描时要"只动一个变量"。
+fn fuzzy_two_groups(penalty: Cost) -> FuzzyConfig {
+    let on = GroupRule {
+        enabled: true,
+        penalty,
+    };
+    FuzzyConfig {
+        nasal: on,
+        retroflex: on,
+        ..FuzzyConfig::default()
+    }
+}
+
+/// 只开指定两组之外的两组（边鼻音 + 唇齿音），供"四组全开"那一档用。
+fn fuzzy_all_four(penalty: Cost) -> FuzzyConfig {
+    let on = GroupRule {
+        enabled: true,
+        penalty,
+    };
+    FuzzyConfig {
+        nasal: on,
+        retroflex: on,
+        lateral: on,
+        labiodental: on,
+    }
 }
 
 /// 切分点代价的标定扫描：`DEFAULT_BOUNDARY_COST` 的取值依据，结论写进 `docs/phase-3.md` §8。
@@ -624,5 +682,119 @@ fn bigram_cap_scan() {
         );
         drop(bg);
         let _ = std::fs::remove_file(&bgram_path);
+    }
+}
+
+/// 模糊音惩罚分在**标准拼音黄金集**上的扫描 —— Spec 阶段 4 回归红线「掉幅 ≤1pp」的测量口径。
+///
+/// # 为什么必须在标准集上扫
+///
+/// 模糊音的收益落在打错的拼音上，代价落在打对的拼音上：惩罚给低了，`shijiang`（`时间` 打错）
+/// 的变体和 `shijian`（标准）在同一个格里平等竞争，高频变体会把正确首选顶掉。
+/// 只看 `fuzzy_golden` 那几十条永远看不见这笔代价，于是"惩罚越小越灵敏"会变成一个
+/// 专门伤害标准输入的错判。**两个方向必须分开量**，这就是本用例与
+/// `fuzzy_penalty_scan`（在 `fuzzy_golden.rs`）成对存在的原因。
+///
+/// 口径同 [`boundary_cost_scan`]：`boundary_cost` 固定为默认值，只动惩罚分这一个变量；
+/// **不断言**（标定不是红线），红线由 [`golden_top1_accuracy_reaches_85_percent`] 与
+/// 阶段 4 的回归用例守。跑法：
+/// `cargo test -p ime-dict-tool --test golden -- --nocapture fuzzy_penalty_scan_on_standard_golden`
+#[test]
+fn fuzzy_penalty_scan_on_standard_golden() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过模糊音惩罚扫描");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+    let total = GOLDEN.len();
+
+    let baseline: Vec<bool> = GOLDEN
+        .iter()
+        .map(|&(pinyin, expect)| top1(&dict, &prefixes, pinyin, DEFAULT_BOUNDARY_COST) == expect)
+        .collect();
+    let base = baseline.iter().filter(|&&w| w).count();
+    let pct = |hits: usize| 100.0 * hits as f64 / total as f64;
+    println!(
+        "模糊音惩罚扫描·标准拼音侧（黄金集 {total} 条，boundary_cost={DEFAULT_BOUNDARY_COST}）："
+    );
+    println!(
+        "  模糊音关                        → {base}/{total} = {:.1}%（这是阶段 3 的已验收基线）",
+        pct(base)
+    );
+
+    for penalty in [0.0f32, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0] {
+        for (label, cfg) in [
+            ("默认两组", fuzzy_two_groups(penalty)),
+            ("四组全开", fuzzy_all_four(penalty)),
+        ] {
+            let table = FuzzyTable::new(&cfg);
+            let mut hits = 0usize;
+            let mut broken: Vec<(&str, &str, String)> = Vec::new();
+            let mut fixed = 0usize;
+            for (&(pinyin, expect), was) in GOLDEN.iter().zip(&baseline) {
+                let now = top1_arm(
+                    &dict,
+                    &prefixes,
+                    pinyin,
+                    DEFAULT_BOUNDARY_COST,
+                    None,
+                    Some(&table),
+                );
+                let ok = now == expect;
+                hits += usize::from(ok);
+                if *was && !ok {
+                    broken.push((pinyin, expect, now));
+                }
+                if !*was && ok {
+                    fixed += 1;
+                }
+            }
+            println!(
+                "  penalty={:<4} {label:<8} → {hits}/{total} = {:.1}%（相对基线 {:+.1}pp，从对变错 {}、从错变对 {}）",
+                penalty,
+                pct(hits),
+                pct(hits) - pct(base),
+                broken.len(),
+                fixed
+            );
+            // 只有等于当前默认值的那一档才展开点名，否则八档 × 两组会把证据淹掉。
+            if (penalty - ime_core::fuzzy::DEFAULT_PENALTY).abs() < f32::EPSILON {
+                // 掉幅的**成因分类**：期望串还在候选池里 = 排序问题（惩罚能修）；
+                // 整池都没有 = 边/状态预算被变体挤掉（惩罚修不了，得改裁剪规则）。
+                // 这条区分是本用例存在的理由 —— 没有它，"惩罚加大就没事了"会是一个
+                // 看上去成立、实则把结构性病灶藏起来的结论。
+                let mut ranked = 0usize;
+                let mut vanished = 0usize;
+                for (pinyin, expect, now) in &broken {
+                    let (_, all) = pool_arm(
+                        &dict,
+                        &prefixes,
+                        pinyin,
+                        DEFAULT_BOUNDARY_COST,
+                        None,
+                        Some(&table),
+                    );
+                    match all.iter().position(|x| x == expect) {
+                        Some(i) => {
+                            ranked += 1;
+                            println!(
+                                "    ⚠ {pinyin:<40} 期望 {expect:<10} 现首选 {now:<10} 排位 {}",
+                                i + 1
+                            );
+                        }
+                        None => {
+                            vanished += 1;
+                            println!(
+                                "    ✂ {pinyin:<40} 期望 {expect:<10} 现首选 {now:<10} 整池都没有"
+                            );
+                        }
+                    }
+                }
+                println!(
+                    "    小结：排序问题 {ranked} 条（惩罚可修）／预算挤占 {vanished} 条（惩罚修不了）"
+                );
+            }
+        }
     }
 }

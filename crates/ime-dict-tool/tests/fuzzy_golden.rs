@@ -24,11 +24,12 @@ use std::path::PathBuf;
 use ime_core::dict::Dict;
 use ime_core::engine::ImeEngine;
 use ime_core::engine_impl::PinyinEngine;
-use ime_core::fuzzy::{FuzzyConfig, FuzzyTable};
+use ime_core::fuzzy::{FuzzyConfig, FuzzyGroup, FuzzyTable, GroupRule};
 use ime_core::input::{Key, KeyEvent, Modifiers};
 use ime_core::lattice::MAX_INPUT_BYTES;
 use ime_core::output::EngineOutput;
 use ime_core::prefix::KeyPrefixes;
+use ime_core::score::Cost;
 
 /// `(打错的, 标准拼音, 期望首选文本, 组别)`。
 ///
@@ -354,8 +355,11 @@ fn hit_first(
 /// 1. **开模糊音必须严格优于关掉**：这是"模糊音在搜索层生效"这件事本身，若哪天接线退化了会立刻失败；
 /// 2. **开得越多不能越少**：全开至少在默认那批行上不掉。
 ///
-/// 80% 那一步要等 §4 第 3 项的**惩罚分标定**（`DEFAULT_PENALTY = 1.5` 目前是我给的先验，
-/// 还没在黄金集上扫过），以及失败清单里那几类真实病灶：单字并列时没有上下文模型分不出
+/// 80% 那一步原本指望 §4 第 3 项的惩罚分标定，**标定扫完之后发现它不是那个旋钮**：
+/// [`fuzzy_penalty_scan`]（本文件）与 `golden.rs::fuzzy_penalty_scan_on_standard_golden`
+/// 在 `[0, 4]` 全区间给出反相关的两条曲线，标准拼音侧最省的档位仍掉 7.2pp。
+/// 真正阻塞的是**格子的边预算按插入顺序裁剪、把标准整词边挤掉了**（`docs/phase-4.md` §7.2），
+/// 要等的决策是 D21。失败清单里那几类真实病灶仍然在：单字并列时没有上下文模型分不出
 /// 「商品/上品」「生命/申明」，`tiangkong` 这种变体还会引出三音节词抢位。
 #[test]
 fn fuzzy_golden_beats_the_fuzzy_off_baseline() {
@@ -395,4 +399,73 @@ fn fuzzy_golden_beats_the_fuzzy_off_baseline() {
         hit_a >= hit_d,
         "四组全开在模糊音子集上不应比默认配置更差（{hit_a} < {hit_d}）"
     );
+}
+
+/// 只打开 `groups` 这几组、其余全关，惩罚统一 —— 扫描要的是"只动一个变量"。
+fn config_with(groups: &[FuzzyGroup], penalty: Cost) -> FuzzyConfig {
+    let rule = |g: FuzzyGroup| GroupRule {
+        enabled: groups.contains(&g),
+        penalty,
+    };
+    FuzzyConfig {
+        nasal: rule(FuzzyGroup::Nasal),
+        retroflex: rule(FuzzyGroup::Retroflex),
+        lateral: rule(FuzzyGroup::Lateral),
+        labiodental: rule(FuzzyGroup::Labiodental),
+    }
+}
+
+/// 惩罚分标定扫描（模糊音侧）：`DEFAULT_PENALTY` 的取值依据，方法同阶段 3 的 β
+/// （见 `docs/phase-3.md` §8.5：取**达到峰值的最小值**，不往平台右端走）。
+///
+/// 分成四条曲线扫，因为 Spec 要求"每组可单独调节惩罚值"，那每组就该有自己的峰值：
+/// 只开鼻音测 `n` 组、只开平翘测 `r` 组、两组都开（默认配置的形状）测 `n`+`r`、
+/// 四组全开测 `n`+`r`+`l`+`f`。**代价那一侧在 `golden.rs::fuzzy_penalty_scan_on_standard_golden`**，
+/// 两边要一起看才是标定；只看这条会选出"专门伤害标准输入"的惩罚。
+///
+/// 这里**不断言**：它是标定不是红线。跑法：
+/// `cargo test -p ime-dict-tool --test fuzzy_golden -- --nocapture fuzzy_penalty_scan`
+#[test]
+fn fuzzy_penalty_scan() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过惩罚分标定扫描");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+
+    let arms: [(&str, &[FuzzyGroup], &[char]); 4] = [
+        ("只开鼻音", &[FuzzyGroup::Nasal], &['n']),
+        ("只开平翘", &[FuzzyGroup::Retroflex], &['r']),
+        (
+            "两组都开",
+            &[FuzzyGroup::Nasal, FuzzyGroup::Retroflex],
+            &['n', 'r'],
+        ),
+        (
+            "四组全开",
+            &[
+                FuzzyGroup::Nasal,
+                FuzzyGroup::Retroflex,
+                FuzzyGroup::Lateral,
+                FuzzyGroup::Labiodental,
+            ],
+            &['n', 'r', 'l', 'f'],
+        ),
+    ];
+
+    for (label, groups, rows) in arms {
+        let (off, total, _) = hit_first(&dict, &prefixes, None, rows);
+        print!("{label}（{} 条，关模糊音 {off}/{total}）：", total);
+        for penalty in [0.0f32, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0] {
+            let table = FuzzyTable::new(&config_with(groups, penalty));
+            let (hit, _, _) = hit_first(&dict, &prefixes, Some(&table), rows);
+            print!(
+                " {:<4}→{hit}({:.0}%)",
+                penalty,
+                100.0 * hit as f64 / total as f64
+            );
+        }
+        println!();
+    }
 }
