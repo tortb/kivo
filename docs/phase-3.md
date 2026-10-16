@@ -693,6 +693,9 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
   用例分布按**源码里 `#[test]` 属性逐个点数**（这个口径随仓库可复核，不依赖某一次运行的输出）：
   `ime-core/src` 55、`ime-dict-tool/tests` 61、`ime-dict-tool/src` 8、`ime-bench/src` 21、
   其余骨架 crate 各 1–2（`ime-ui` / `ime-frontend-wayland` / `ime-frontend-ibus` / `ime-settings`），合计 150。
+  两种口径**逐条对过**：`cargo test --workspace` 实跑分项是 55 / 8 / (bigram 13 + engine 24 + golden 5 +
+  lattice 6 + search 7 + no_alloc 2 + prefixes 2 + roundtrip 1 + fuzz_keys 1 = 61) / 21 / 5，
+  合计同样 150、0 failed（`golden.rs` 一份就要 113.96s，这轮真实跑过）。
   其中阶段 3 本轮新增的是 `ime-dict-tool/tests/bigram.rs` 的 13 个、`golden.rs` 的 OFF/ON 对照、
   以及 `no_alloc.rs` 挂上 bigram 后的稳态零分配用例。基准结果已入库 `bench-results/`。
   **但门禁数字这一项本轮是红的**：`dict_mmap_open` 与 `dict_query_warm` 两个场景在高负载下判成劣化，
