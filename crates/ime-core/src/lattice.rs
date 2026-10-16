@@ -52,6 +52,10 @@ pub const MAX_SPAN_SYLLABLES: usize = crate::dict::MAX_SYL_PER_ENTRY;
 /// 24 字母 / 12 音节的句子在末尾几列需要 10 个以上的起点，旧的 8 必然丢
 /// （实测 `woxiangqushanghaikanbing` 在 8 槽下丢 38 个前缀，见 `docs/phase-3.md` §6.6）。
 /// 16 覆盖到 32 字母输入的全部起点，且每键查表上界只从 63 涨到 119（仍是常数级）。
+/// 再往上不值：**16→32 只多救回 1 条黄金集样例（96.0% → 96.4%），代价是 P99 +21.6%（343→417µs）
+/// 并且直接把相对门禁顶到 1.22x 红** —— 见 `docs/phase-3.md` §15。这也顺手否掉了
+/// 「槽满时按代价择优保留」那条待办：32 槽保留的起点集合是 16 槽的**超集**，
+/// 连超集都只值 1 条，16 槽内怎么重新挑选都不可能超过这个上限。
 pub const MAX_STATES_PER_POS: usize = 16;
 /// 单个起点保留的出边数。
 pub const MAX_EDGES_PER_POS: usize = 64;

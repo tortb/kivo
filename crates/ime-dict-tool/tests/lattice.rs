@@ -11,7 +11,8 @@ use ime_core::dict::Dict;
 use ime_core::lattice::{Lattice, MAX_EDGES_PER_POS, MAX_STATES_PER_POS};
 use ime_core::prefix::KeyPrefixes;
 
-/// 每键查表次数的理论上限：末尾 MAX_SYLLABLE_BYTES(≤7) 个窗口位置 × (状态 8 + 空状态 1)。
+/// 每键查表次数的理论上限：末尾 MAX_SYLLABLE_BYTES(≤7) 个窗口位置 × (状态数 + 空状态 1)。
+/// 括号里以前手写"状态 8"，常量早就改到 16 了 —— 推导式本身用的是常量，只有注释过期。
 const LOOKUP_BOUND: usize = 7 * (MAX_STATES_PER_POS + 1);
 
 /// 用例并发跑在同一进程里，临时词库必须各用各的路径，否则先跑完的会把别人的文件删掉。
