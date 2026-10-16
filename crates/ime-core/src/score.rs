@@ -112,9 +112,13 @@ impl Score {
     ///
     /// 每条边都收一次 [`Score::boundary_cost`]：同一条路径覆盖的音节数固定，
     /// 所以"按边数收费"等价于"按切分点数收费"，作用就是奖励长词、惩罚碎拆。
+    ///
+    /// `edge.penalty` 是阶段 4 的模糊/容错惩罚分（标准拼音为 0）。它加在这里，
+    /// Spec 的"标准路径 > 模糊路径 > 容错路径"就是这一行：模糊边要赢，
+    /// 必须在 unigram（以及将来的上下文项）上便宜过惩罚分，否则出不了头。
     #[must_use = "代价需要被使用"]
     pub fn edge_cost(&self, edge: &Edge) -> Cost {
-        unigram_cost(edge.weight, self.reference_weight) + self.boundary_cost
+        unigram_cost(edge.weight, self.reference_weight) + self.boundary_cost + edge.penalty
     }
 }
 
@@ -166,6 +170,7 @@ mod tests {
             index: 0,
             weight: w,
             syllables: 1,
+            penalty: 0.0,
         };
         let phrase = s.edge_cost(&edge(900_000)); // 你好
         let split = s.edge_cost(&edge(500_000)) + s.edge_cost(&edge(400_000)); // 你 + 好
@@ -184,6 +189,7 @@ mod tests {
             index: 0,
             weight: w,
             syllables: 1,
+            penalty: 0.0,
         };
         let plain = Score {
             boundary_cost: 0.0,

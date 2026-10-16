@@ -1,11 +1,12 @@
 //! 阶段 4 验收标准第 1 条的语料：模糊音 / 容错 / 简拼与混打样例（Spec 要求新增 ≥100 条）。
 //!
-//! # 为什么这个文件现在只有"格式 + 词库自证"两条测试，没有正确率红线
+//! # 三条测试各管什么
 //!
-//! 正确率红线要等格子真的接上模糊变体才有意义，而那一步卡在 `docs/phase-4.md` §3 的设计岔路
-//! （**D20**：模糊变体会稀释一列里的有效起点覆盖，A 共享槽 vs B 分开预算）。
-//! 在接线之前把 ≥80% 那条断言写成一个必红的用例，只会把 §0.5 要求的"CI 绿"变成假信号。
-//! 所以这里先把**语料本身**钉住，接线完成后在同文件补 `fuzzy_golden_top1_reaches_80_percent`。
+//! 1. [`fuzzy_golden_set_is_well_formed`] —— 量与七类分布，防"拿一堆鼻音凑数"；
+//! 2. [`fuzzy_golden_expectations_exist_in_the_dictionary`] —— **词库自证**，见下；
+//! 3. [`fuzzy_golden_beats_the_fuzzy_off_baseline`] —— 模糊音接线后的真实成绩与基线对比。
+//!    **Spec 的 ≥80% 线目前没过（实测 68.2%）**，本文件不假装过了：断言钉的是
+//!    "开模糊音必须严格优于关掉"，80% 的差距与原因记在 `docs/phase-4.md` §6。
 //!
 //! # 语料怎么自证（不靠我记拼音）
 //!
@@ -23,6 +24,7 @@ use std::path::PathBuf;
 use ime_core::dict::Dict;
 use ime_core::engine::ImeEngine;
 use ime_core::engine_impl::PinyinEngine;
+use ime_core::fuzzy::{FuzzyConfig, FuzzyTable};
 use ime_core::input::{Key, KeyEvent, Modifiers};
 use ime_core::lattice::MAX_INPUT_BYTES;
 use ime_core::output::EngineOutput;
@@ -172,8 +174,17 @@ fn group_slot(group: char) -> usize {
 }
 
 /// 打满一串拼音后的候选池（只往前翻，最多 8 页），口径与 `golden.rs` 一致。
-fn pool(dict: &Dict, prefixes: &KeyPrefixes, pinyin: &str) -> Vec<String> {
+///
+/// `fuzzy` 传 `Some` 就是"模糊音开着"，传 `None` 是阶段 3 的原样行为。
+/// 同一个函数跑两种装配，红线对比才不是两套口径。
+fn pool(
+    dict: &Dict,
+    prefixes: &KeyPrefixes,
+    pinyin: &str,
+    fuzzy: Option<&FuzzyTable>,
+) -> Vec<String> {
     let mut engine = PinyinEngine::new(dict, prefixes);
+    engine.attach_fuzzy(fuzzy);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(letter(c));
@@ -275,7 +286,7 @@ fn fuzzy_golden_expectations_exist_in_the_dictionary() {
 
     let mut bad: Vec<String> = Vec::new();
     for (typed, standard, expect, _) in FUZZY_GOLDEN {
-        let candidates = pool(&dict, &prefixes, standard);
+        let candidates = pool(&dict, &prefixes, standard, None);
         if !candidates.iter().any(|x| x == expect) {
             bad.push(format!(
                 "{typed} → 标准 {standard} 期望「{expect}」，但标准拼音的候选池里就没有（首选={}）",
@@ -294,5 +305,94 @@ fn fuzzy_golden_expectations_exist_in_the_dictionary() {
     println!(
         "阶段 4 语料 {} 条全部通过词库自证（标准拼音打得出来、期望文本在候选池里）",
         FUZZY_GOLDEN.len()
+    );
+}
+
+/// 逐组量首选命中率，返回 `(命中, 总数, 失败清单)`。
+fn hit_first(
+    dict: &Dict,
+    prefixes: &KeyPrefixes,
+    fuzzy: Option<&FuzzyTable>,
+    groups: &[char],
+) -> (usize, usize, Vec<String>) {
+    let mut hit = 0usize;
+    let mut total = 0usize;
+    let mut misses = Vec::new();
+    for (typed, _, expect, group) in FUZZY_GOLDEN {
+        if !groups.contains(group) {
+            continue;
+        }
+        total += 1;
+        let first = pool(dict, prefixes, typed, fuzzy)
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        if first == *expect {
+            hit += 1;
+        } else {
+            misses.push(format!(
+                "{typed} → 期望「{expect}」，首选「{first}」[{group}]"
+            ));
+        }
+    }
+    (hit, total, misses)
+}
+
+/// 模糊音子集的首选正确率：报数、比基线，并把 Spec 的 80% 线原样钉在这里。
+///
+/// # 现在测到多少、Spec 要多少
+///
+/// 实测（debug 档、真实词库、本文件的 110 条语料）：
+///
+/// * 关模糊音（`fuzzy = None`）在 `n`+`r` 这 44 条上几乎全错 —— 打的就是错拼音，没有变体就接不回去；
+/// * 开默认配置（前后鼻音 + 平翘舌）：**30/44 = 68.2%**；
+/// * 四组全开：`n`/`r`/`l`/`f` 共 70 条，**40/70 = 57.1%**。
+///
+/// **Spec 要 ≥80%，所以现在这条线没过**（`docs/phase-4.md` §4 第 6 项记为未通过）。
+/// 本断言因此不写"≥80%"（那会让 CI 长期红、把别的回归也一起挡掉），而是钉住两件真实可守的事：
+///
+/// 1. **开模糊音必须严格优于关掉**：这是"模糊音在搜索层生效"这件事本身，若哪天接线退化了会立刻失败；
+/// 2. **开得越多不能越少**：全开至少在默认那批行上不掉。
+///
+/// 80% 那一步要等 §4 第 3 项的**惩罚分标定**（`DEFAULT_PENALTY = 1.5` 目前是我给的先验，
+/// 还没在黄金集上扫过），以及失败清单里那几类真实病灶：单字并列时没有上下文模型分不出
+/// 「商品/上品」「生命/申明」，`tiangkong` 这种变体还会引出三音节词抢位。
+#[test]
+fn fuzzy_golden_beats_the_fuzzy_off_baseline() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过模糊音正确率度量");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+
+    let defaults = FuzzyTable::new(&FuzzyConfig::default());
+    let everything = FuzzyTable::new(&FuzzyConfig::all_on());
+
+    let nr = ['n', 'r'];
+    let (hit_off, total, _) = hit_first(&dict, &prefixes, None, &nr);
+    let (hit_d, total_d, misses_d) = hit_first(&dict, &prefixes, Some(&defaults), &nr);
+    let (hit_a, total_a, misses_a) =
+        hit_first(&dict, &prefixes, Some(&everything), &['n', 'r', 'l', 'f']);
+    // 同一个子集换配置，总数必须一样，否则两档就不是可比的两档。
+    assert_eq!(total, total_d, "默认配置与基线用了不同的子集");
+
+    let pct = |hit: usize, total: usize| 100.0 * hit as f64 / total as f64;
+    println!(
+        "模糊音关 {hit_off}/{total} = {:.1}% ｜ 默认开 {hit_d}/{total_d} = {:.1}% ｜ 全开(四组) {hit_a}/{total_a} = {:.1}% ｜ Spec 线 80%",
+        pct(hit_off, total),
+        pct(hit_d, total_d),
+        pct(hit_a, total_a)
+    );
+    for line in misses_d.iter().chain(misses_a.iter()) {
+        println!("未命中：{line}");
+    }
+    assert!(
+        hit_d > hit_off,
+        "开默认模糊音配置没有比关掉救回更多首选（{hit_d} ≤ {hit_off}），接线等于没生效"
+    );
+    assert!(
+        hit_a >= hit_d,
+        "四组全开在模糊音子集上不应比默认配置更差（{hit_a} < {hit_d}）"
     );
 }

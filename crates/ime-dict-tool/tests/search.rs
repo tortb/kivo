@@ -67,7 +67,7 @@ fn fixture() -> Fixture {
 /// 跑一遍搜索并取回整句文本。`None` = 接不到末尾。
 fn sentence(fx: &Fixture, input: &[u8], params: &SearchParams) -> Option<(String, usize)> {
     let mut lat = Box::new(Lattice::new());
-    lat.rebuild(&fx.dict, &fx.prefixes, input);
+    lat.rebuild(&fx.dict, &fx.prefixes, input, None);
     let mut search = Box::new(Search::new());
     search.run(&lat, input, &fx.score, &NoContext, params);
     let mut path = BestPath::default();
@@ -221,7 +221,7 @@ fn real_dict_sentences_convert_and_pruning_is_monotone() {
     println!("真实词库整句搜索度量（unigram only，无 bigram）：");
     for input in cases {
         let mut lat = Box::new(Lattice::new());
-        lat.rebuild(&dict, &prefixes, input);
+        lat.rebuild(&dict, &prefixes, input, None);
         let mut search = Box::new(Search::new());
         let wide = search.run(&lat, input, &score, &NoContext, &SearchParams::default());
         let mut best = BestPath::default();

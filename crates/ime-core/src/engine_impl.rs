@@ -34,6 +34,7 @@ use crate::candidate::{
 };
 use crate::dict::Dict;
 use crate::engine::ImeEngine;
+use crate::fuzzy::FuzzyTable;
 use crate::input::{BareModifier, Key, KeyEvent};
 use crate::lattice::{Lattice, MAX_EDGES_PER_POS, MAX_INPUT_BYTES};
 use crate::output::{EngineOutput, Preedit};
@@ -192,6 +193,9 @@ pub struct PinyinEngine<'a> {
     prefixes: &'a KeyPrefixes,
     /// 上下文分数来源；`None` = [`NoContext`]（unigram-only，阶段 3 的已验收行为）。
     bigram: Option<&'a Bigram>,
+    /// 模糊音表；`None` = 模糊音关闭（每个跨度只查一次表，所有边惩罚为 0）。
+    /// 这是 Spec 阶段 4 回归红线的开关：摘掉表就必须逐比特回到阶段 3 的行为。
+    fuzzy: Option<&'a FuzzyTable>,
     cfg: EngineConfig,
     score: Score,
     input: InlineStr<MAX_INPUT_BYTES>,
@@ -224,6 +228,7 @@ impl<'a> PinyinEngine<'a> {
             dict,
             prefixes,
             bigram: None,
+            fuzzy: None,
             cfg,
             score: cfg.score,
             input: InlineStr::EMPTY,
@@ -254,6 +259,20 @@ impl<'a> PinyinEngine<'a> {
     #[must_use = "查询结果需要被使用"]
     pub fn bigram(&self) -> Option<&Bigram> {
         self.bigram
+    }
+
+    /// 装上（或摘掉）模糊音表：阶段 4 任务 1 的装配点，口径与 [`Self::attach_bigram`] 一致。
+    ///
+    /// 表在**引擎构造期**建好（[`crate::fuzzy::FuzzyTable::new`]），装配只是存一个引用；
+    /// 传 `None` 立刻回到"每个跨度只查一次表"的阶段 3 行为，不需要重建引擎。
+    pub fn attach_fuzzy(&mut self, fuzzy: Option<&'a FuzzyTable>) {
+        self.fuzzy = fuzzy;
+    }
+
+    /// 当前是否装了模糊音表。
+    #[must_use = "查询结果需要被使用"]
+    pub fn fuzzy(&self) -> Option<&FuzzyTable> {
+        self.fuzzy
     }
 
     /// 是否中文模式（前端状态指示灯）。
@@ -541,16 +560,18 @@ impl PinyinEngine<'_> {
         self.input.clear();
         if let Ok(s) = core::str::from_utf8(&local[..n]) {
             if self.input.set_str(s) {
-                let (dict, prefixes) = (self.dict, self.prefixes);
-                self.lattice.rebuild(dict, prefixes, self.input.as_bytes());
+                let (dict, prefixes, fuzzy) = (self.dict, self.prefixes, self.fuzzy);
+                self.lattice
+                    .rebuild(dict, prefixes, self.input.as_bytes(), fuzzy);
                 self.refresh();
             }
         }
     }
 
     fn extend_and_refresh(&mut self) {
+        let (dict, prefixes, fuzzy) = (self.dict, self.prefixes, self.fuzzy);
         self.lattice
-            .extend(self.dict, self.prefixes, self.input.as_bytes());
+            .extend(dict, prefixes, self.input.as_bytes(), fuzzy);
         self.refresh();
     }
 

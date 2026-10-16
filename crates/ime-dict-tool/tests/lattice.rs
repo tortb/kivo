@@ -68,7 +68,7 @@ fn shape(l: &Lattice) -> Vec<Vec<EdgeShape>> {
 fn edges_cover_word_and_single_char_spans() {
     let (path, dict, prefixes) = fixture();
     let mut lat = Box::new(Lattice::new());
-    lat.rebuild(&dict, &prefixes, b"nihao");
+    lat.rebuild(&dict, &prefixes, b"nihao", None);
 
     // 你好：整条 0→5；你：0→2；好：2→5（"hao" 从第 2 字节起，不是分隔符后的 3）
     let at0 = lat.edges_from(0);
@@ -98,12 +98,12 @@ fn incremental_build_is_identical_to_rebuild() {
     let input = b"nihaozhongguo";
 
     let mut fresh = Box::new(Lattice::new());
-    fresh.rebuild(&dict, &prefixes, input);
+    fresh.rebuild(&dict, &prefixes, input, None);
 
     // 逐字节推进 = 每次按键只喂一个字符，这正是引擎将走的路径。
     let mut step = Box::new(Lattice::new());
     for i in 1..=input.len() {
-        step.extend(&dict, &prefixes, &input[..i]);
+        step.extend(&dict, &prefixes, &input[..i], None);
     }
     assert_eq!(
         shape(&step),
@@ -113,12 +113,12 @@ fn incremental_build_is_identical_to_rebuild() {
 
     // 退格再打回来：位置 p 的内容只依赖 buf[..p]，所以应当完全复原。
     for i in (0..input.len()).rev() {
-        step.extend(&dict, &prefixes, &input[..i]);
+        step.extend(&dict, &prefixes, &input[..i], None);
     }
     assert_eq!(step.tail(), 0);
     assert!(step.edges_from(0).is_empty(), "清空后不该留边");
     for i in 1..=input.len() {
-        step.extend(&dict, &prefixes, &input[..i]);
+        step.extend(&dict, &prefixes, &input[..i], None);
     }
     assert_eq!(
         shape(&step),
@@ -133,7 +133,7 @@ fn incremental_build_is_identical_to_rebuild() {
 fn apostrophe_blocks_edges_from_crossing_it() {
     let (path, dict, prefixes) = fixture();
     let mut lat = Box::new(Lattice::new());
-    lat.rebuild(&dict, &prefixes, b"ni'hao");
+    lat.rebuild(&dict, &prefixes, b"ni'hao", None);
     assert!(lat.edges_from(0).iter().any(|e| e.to == 2));
     assert!(lat.edges_from(3).iter().any(|e| e.to == 6));
     assert!(
@@ -149,7 +149,7 @@ fn apostrophe_blocks_edges_from_crossing_it() {
 fn unsegmentable_input_yields_an_empty_lattice_without_panicking() {
     let (path, dict, prefixes) = fixture();
     let mut lat = Box::new(Lattice::new());
-    let stats = lat.rebuild(&dict, &prefixes, b"qqqq");
+    let stats = lat.rebuild(&dict, &prefixes, b"qqqq", None);
     assert_eq!(lat.edges_from(0).len(), 0);
     assert_eq!(
         stats.lookups, 0,
@@ -165,7 +165,7 @@ fn per_key_lookups_stay_inside_the_derived_bound() {
     let mut lat = Box::new(Lattice::new());
     let input = b"nihaozhongguorenhaoren";
     for i in 1..=input.len() {
-        let stats = lat.extend(&dict, &prefixes, &input[..i]);
+        let stats = lat.extend(&dict, &prefixes, &input[..i], None);
         assert!(
             stats.lookups <= LOOKUP_BOUND,
             "第 {i} 键查了 {} 次表，超出按窗口推导出的上界 {LOOKUP_BOUND}",
@@ -209,7 +209,7 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
     );
     for input in cases {
         let mut fresh = Box::new(Lattice::new());
-        let rebuilt = fresh.rebuild(&dict, &prefixes, input);
+        let rebuilt = fresh.rebuild(&dict, &prefixes, input, None);
         assert!(rebuilt.rebuilt, "rebuild 必须自报重建");
 
         let mut step = Box::new(Lattice::new());
@@ -219,7 +219,7 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
         let mut prefix_rejects = 0usize;
         let mut dropped_edges = 0usize;
         for i in 1..=input.len() {
-            let stats = step.extend(&dict, &prefixes, &input[..i]);
+            let stats = step.extend(&dict, &prefixes, &input[..i], None);
             max_lookups = max_lookups.max(stats.lookups);
             total_lookups += stats.lookups;
             dropped_states += stats.dropped_states;

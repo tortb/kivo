@@ -132,7 +132,12 @@ impl GroupRule {
     }
 }
 
-/// 默认惩罚。取值由黄金集标定给出，不是拍的（曲线与选值理由见 `docs/phase-4.md`）。
+/// 默认惩罚（自然对数域）。
+///
+/// **这是先验，不是标定值**（我原先在这里写了"由黄金集标定给出"，那是没有发生过的，接线后
+/// 实测才把它戳穿）。实测成绩：默认配置在 `n`+`r` 子集 30/44 = 68.2%，四组全开 40/70 = 57.1%，
+/// 离 Spec 的 80% 还差一截。标定（黄金集扫描取"达到峰值的最小值"，方法同阶段 3 的 β）
+/// 是 `docs/phase-4.md` §4 第 3 项，还没做 —— 别把这个数当标定结论引用。
 pub const DEFAULT_PENALTY: Cost = 1.5;
 
 /// 四组配置。默认按 Spec：只开前后鼻音与平翘舌。
@@ -195,7 +200,10 @@ pub struct Variants {
 
 impl Variants {
     /// 只有"原样"一条。
-    fn identity(id: SylId) -> Self {
+    ///
+    /// 对 crate 内可见：格子在**没有接模糊表**（= 模糊音关闭）时用它，
+    /// 这样"一条边都不额外试"这件事由类型保证，不靠调用方记得跳过循环。
+    pub(crate) fn identity(id: SylId) -> Self {
         Self {
             ids: [id; MAX_VARIANTS],
             penalties: [0.0; MAX_VARIANTS],
