@@ -128,6 +128,7 @@ fn cmd_run(flags: &Flags) -> Result<ExitCode, Box<dyn Error>> {
             "dict_query_cold" => dictbench::measure_query(samples, dictbench::Pass::Cold),
             "dict_query_warm" => dictbench::measure_query(samples, dictbench::Pass::Warm),
             "engine_key" => enginebench::measure_key(samples),
+            "engine_key_fuzzy_on" => enginebench::measure_key_fuzzy_on(samples),
             other => return Err(format!("场景 {other} 还没有对应的测量代码").into()),
         }
         .ok_or_else(|| format!("场景 {name} 没有采到样本"))?;
@@ -144,14 +145,15 @@ fn cmd_run(flags: &Flags) -> Result<ExitCode, Box<dyn Error>> {
         stats,
         red_lines: spec.red_lines,
         notes: {
-            let workload = if spec.name.starts_with("dict_") || spec.name == "engine_key" {
-                let needs_dict = if spec.name == "engine_key" {
+            let is_engine = spec.name.starts_with("engine_key");
+            let workload = if spec.name.starts_with("dict_") || is_engine {
+                let needs_dict = if is_engine {
                     "引擎按键场景"
                 } else {
                     "词库 mmap 场景"
                 };
                 if dictbench::dict_ready() {
-                    let extra = if spec.name == "engine_key" {
+                    let extra = if is_engine {
                         format!("，负载 {}", enginebench::workload())
                     } else {
                         String::new()

@@ -15,6 +15,7 @@ use ime_core::candidate::CandidatePage;
 use ime_core::dict::Dict;
 use ime_core::engine::ImeEngine;
 use ime_core::engine_impl::PinyinEngine;
+use ime_core::fuzzy::{FuzzyConfig, FuzzyTable};
 use ime_core::input::{Key, KeyEvent, Modifiers};
 use ime_core::prefix::KeyPrefixes;
 use ime_core::EngineOutput;
@@ -122,7 +123,22 @@ fn sentences_hit_dict(dict: &Dict, prefixes: &KeyPrefixes) -> Vec<&'static str> 
 }
 
 /// 单次按键延迟分布：先预热一整轮（分支预测、页错误、词库首访都会污染 P50），再采样。
+///
+/// `fuzzy_table` 是引擎挂的模糊音表：传 `None` 就是阶段 3 已验收的那条路径，
+/// 传 `Some(all_on)` 就是 Spec 阶段 4 要的"全部模糊音开启的最坏情况"。
+/// 两个场景必须共用同一份负载与同一套采样代码，否则"最坏情况"和基线就不是可比的了。
 pub fn measure_key(samples: usize) -> Option<LatencyStats> {
+    measure_key_with(samples, None)
+}
+
+/// 最坏情况档：四组模糊音全开（`FuzzyConfig::all_on`），其余与 [`measure_key`] 完全一致。
+#[must_use = "返回的是延迟分布，None 表示没采到样本"]
+pub fn measure_key_fuzzy_on(samples: usize) -> Option<LatencyStats> {
+    let table = FuzzyTable::new(&FuzzyConfig::all_on());
+    measure_key_with(samples, Some(&table))
+}
+
+fn measure_key_with(samples: usize, fuzzy_table: Option<&FuzzyTable>) -> Option<LatencyStats> {
     if !dictbench::dict_ready() || samples == 0 {
         return None;
     }
@@ -139,6 +155,7 @@ pub fn measure_key(samples: usize) -> Option<LatencyStats> {
 
     let events = schedule();
     let mut engine = PinyinEngine::new(&dict, &prefixes);
+    engine.attach_fuzzy(fuzzy_table);
     let mut sink = 0usize;
     drive_unmeasured(&mut engine, &events, &mut sink);
 

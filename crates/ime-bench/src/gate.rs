@@ -112,6 +112,15 @@ pub const SCENARIOS: &[ScenarioSpec] = &[
         description:
             "PinyinEngine::process_key 全路径（切分+增量建格+Viterbi+候选生成），字母与退格各半",
     },
+    // ---- 阶段 4：全部模糊音开启的最坏情况（Spec 阶段 4 验收第 3 条）----
+    ScenarioSpec {
+        name: "engine_key_fuzzy_on",
+        red_lines: RedLines::ENGINE_KEY,
+        default_samples: 20_000,
+        default_reps: 5,
+        description:
+            "engine_key 的同一份负载，但四组模糊音全开（FuzzyConfig::all_on）：最坏情况仍须守住 0.2 红线",
+    },
 ];
 
 /// 按名查找场景。
