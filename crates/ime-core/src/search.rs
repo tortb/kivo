@@ -58,18 +58,24 @@ impl Default for SearchParams {
     }
 }
 
-/// 一个假设：到某位置的最小代价路径，加上它最后一步从哪条边来。
+/// 一个假设：到某位置的最小代价路径，加上它最后一步从哪条边来、从哪条**前驱假设**来。
+///
+/// `parent` 是 `from` 那一列里的下标，不是边的序号：代价带上下文（bigram）时，
+/// 同一条边从不同前驱接出来代价不同，只记 `(from, slot)` 就等于把"哪个前驱"丢了，
+/// 回溯出来的路径会和记录的价格不一致（无上下文时两者恰好总是一致，所以阶段 3 没暴露）。
 #[derive(Clone, Copy)]
 struct Hyp {
     cost: Cost,
     from: u8,
     slot: u8,
+    parent: u8,
 }
 
 const ZERO: Hyp = Hyp {
     cost: 0.0,
     from: 0,
     slot: ROOT,
+    parent: ROOT,
 };
 
 /// [`Search::run`] 的工作量度量：候选质量与延迟同源，不能只看"跑通了"。
@@ -201,8 +207,9 @@ impl Search {
             let mut live = [ZERO; MAX_ALTERNATIVES];
             live[..n].copy_from_slice(&self.hyps[from][..n]);
             let edges = lat.edges_from(from);
-            for h in live[..n].iter().copied() {
+            for (parent, h) in live[..n].iter().copied().enumerate() {
                 let prev = self.word_of(lat, &h);
+                let parent = parent as u8;
                 for (slot, edge) in edges.iter().enumerate() {
                     stats.visits += 1;
                     let cost = h.cost
@@ -214,6 +221,7 @@ impl Search {
                         cost,
                         from: from as u8,
                         slot: slot as u8,
+                        parent,
                     };
                     if self.push(to, step) {
                         if was_empty {
@@ -229,6 +237,10 @@ impl Search {
     }
 
     /// 取覆盖整串的最小代价路径；接不到末尾返回 `None`。
+    ///
+    /// 回溯要按 `parent` 逐跳走：尾巴列取最优假设 `hyps[tail][0]`，此后每一跳都必须落在
+    /// 上一条假设**记录的那个前驱槽位**上，而不是"那一列的最优"。带上下文的代价里
+    /// 两者不是同一个东西（见 [`Hyp`] 的注释），照"列最优"走会拼出一条价格对不上的路径。
     pub fn best_path(&self, lat: &Lattice, out: &mut BestPath) -> Option<Cost> {
         let tail = lat.tail();
         if tail == 0 || usize::from(self.count[tail]) == 0 {
@@ -236,8 +248,9 @@ impl Search {
         }
         out.len = 0;
         let mut pos = tail;
+        let mut slot = 0usize;
         while pos > 0 {
-            let h = self.hyps[pos][0];
+            let h = *self.hyps[pos].get(slot)?;
             let edge = lat
                 .edges_from(usize::from(h.from))
                 .get(usize::from(h.slot))?;
@@ -247,6 +260,7 @@ impl Search {
             out.steps[out.len] = WordRef::of(edge);
             out.len += 1;
             pos = usize::from(h.from);
+            slot = usize::from(h.parent);
         }
         out.cost = self.hyps[tail][0].cost;
         out.steps[..out.len].reverse();

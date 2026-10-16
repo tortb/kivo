@@ -10,7 +10,14 @@
 //!
 //! [`PinyinEngine::new`] 一次性把格子、搜索表、候选池放堆上；此后 `process_key` 不分配。
 //! **唯一例外**是 `commit`：它是 Spec 阶段 1 定下的 `Option<String>`（`docs/phase-3.md` §5 D2），
-//! 计数分配器的测试口径同样按"不发生上屏"划定。
+//! 计数分配器的测试口径同样按"不发生上屏"划定。装上 bigram 后仍然成立 ——
+//! [`crate::bigram::Bigram`] 是 mmap + 定长栈键查表，见 `ime-dict-tool/tests/no_alloc.rs`。
+//!
+//! # 上下文是可选项，默认关
+//!
+//! [`PinyinEngine::attach_bigram`] 是唯一的装配点：不调用（或传 `None`）时搜索用的
+//! 就是 [`NoContext`]，代价与阶段 3 已验收的行为**逐字节一致**（阶段 4 的回归纪律：
+//! 关掉新东西必须完全一致）。接法只换 [`crate::score::Transition`] 的实现，搜索算法不动。
 //!
 //! # 绝不吞键（总 Spec 0.2 第 1 条）
 //!
@@ -20,6 +27,7 @@
 
 use std::panic::{self, AssertUnwindSafe};
 
+use crate::bigram::Bigram;
 use crate::buffer::InlineStr;
 use crate::candidate::{
     Candidate, CandidateKind, CandidatePage, MAX_CANDIDATES_PER_PAGE, MAX_CANDIDATE_BYTES,
@@ -182,6 +190,8 @@ impl Pool {
 pub struct PinyinEngine<'a> {
     dict: &'a Dict,
     prefixes: &'a KeyPrefixes,
+    /// 上下文分数来源；`None` = [`NoContext`]（unigram-only，阶段 3 的已验收行为）。
+    bigram: Option<&'a Bigram>,
     cfg: EngineConfig,
     score: Score,
     input: InlineStr<MAX_INPUT_BYTES>,
@@ -207,12 +217,13 @@ impl<'a> PinyinEngine<'a> {
         Self::with_config(dict, prefixes, EngineConfig::default())
     }
 
-    /// 同上，但可配参数。
+    /// 同上，但可配参数。**不装 bigram**（上下文一律走 [`NoContext`]）。
     #[must_use = "引擎需要被使用"]
     pub fn with_config(dict: &'a Dict, prefixes: &'a KeyPrefixes, cfg: EngineConfig) -> Self {
         Self {
             dict,
             prefixes,
+            bigram: None,
             cfg,
             score: cfg.score,
             input: InlineStr::EMPTY,
@@ -228,6 +239,21 @@ impl<'a> PinyinEngine<'a> {
             double_open: true,
             single_open: true,
         }
+    }
+
+    /// 装上（或摘掉）bigram 语言模型：阶段 3 任务 3 的装配点。
+    ///
+    /// 传 `None` 立刻回到 unigram-only，**不需要重建引擎**（格子、搜索表、候选池都不动）。
+    /// `Bigram` 必须是用 `self.dict` 同一份词库训练出来的，否则 [`Bigram::open`] 早就拒绝了；
+    /// 装配本身不做校验，热路径上一行 CRC 比对都不该有。
+    pub fn attach_bigram(&mut self, bigram: Option<&'a Bigram>) {
+        self.bigram = bigram;
+    }
+
+    /// 当前是否装了上下文模型（前端/测试用来确认装配真的生效了）。
+    #[must_use = "查询结果需要被使用"]
+    pub fn bigram(&self) -> Option<&Bigram> {
+        self.bigram
     }
 
     /// 是否中文模式（前端状态指示灯）。
@@ -543,13 +569,24 @@ impl PinyinEngine<'_> {
         let n = self.input.len();
         local[..n].copy_from_slice(self.input.as_bytes());
         let dict = self.dict;
-        self.search.run(
-            &self.lattice,
-            &local[..n],
-            &self.score,
-            &NoContext,
-            &self.cfg.search,
-        );
+        // 分两条单态化路径：没装 bigram 时必须和阶段 3 已验收的行为**逐字节一致**，
+        // 所以这里不是"传一个返回 0 的实现"，而是原样走 [`NoContext`]。
+        match self.bigram {
+            Some(bigram) => self.search.run(
+                &self.lattice,
+                &local[..n],
+                &self.score,
+                bigram,
+                &self.cfg.search,
+            ),
+            None => self.search.run(
+                &self.lattice,
+                &local[..n],
+                &self.score,
+                &NoContext,
+                &self.cfg.search,
+            ),
+        };
         let mut buf: InlineStr<MAX_CANDIDATE_BYTES> = InlineStr::EMPTY;
         let mut sentence: Option<&str> = None;
         if self

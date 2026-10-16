@@ -63,6 +63,21 @@ impl WordRef {
     }
 }
 
+/// bigram 上下文奖励的上限（自然对数域），由 [`crate::bigram`] 在训练期裁剪、运行期只做查表。
+///
+/// 为什么是 4.0：
+/// * 换算是 `e^4 ≈ 54.6`，即"这个后件词在前件之后的似然比最多算 55 倍"。词库自训的共现
+///   证据（一条多音节词条见证一次）远没有这么强，不封顶时几乎每对被见证的 pair 都会
+///   饱和到同一个巨大值，模型退化成"是否被见证"的二值信号，信息增益的排序意义全丢。
+/// * 下界要高于一个切分点的余量 [`DEFAULT_BOUNDARY_COST`] = 2.5，否则奖励永远翻不动
+///   "拆成两个词"和"整块一个词"的判决，等于白接。
+/// * 上界要小于**两个音节**的全局余量（约 `2 × 2.5 = 5`）：单条边的 unigram 代价量级是
+///   `ln(1 + 1e8/w)` ≈ 5–18，一次转换若能给到 5 以上，就可能把一条毫不相干的高频单字
+///   硬拽进路径里（等于让上下文项凌驾于词频之上）。4.0 留了 1.0 的余量。
+/// * 与 octagram 对照：librime 的未命中惩罚是 `ln(1e-6) ≈ -13.8`，量级大一个数量级 ——
+///   那是"命中即免罚"的口径，我们是"命中即加分"，两者不可直接比。见 `docs/phase-3.md` §3.5 第 3 条。
+pub const DEFAULT_BIGRAM_CAP: Cost = 4.0;
+
 /// 权重 → unigram 代价：`ln(1 + reference / (weight + 1))`。
 ///
 /// 单调递减、恒为正、`weight = 0` 不炸也不产生 `inf`（缺权重的词条在上游按 0 收录，
@@ -105,8 +120,10 @@ impl Score {
 
 /// 上下文分数的预留接口（bigram 起步，将来换成 rime-ice 的 octagram 也不动签名）。
 ///
-/// Spec 任务 3 要求"预留接口以便后续接入更强的 n-gram"：搜索层只认这个 trait，
-/// 在 `lm.rs` 的数据来源定下来之前，用零实现 [`NoContext`] 跑 unigram-only。
+/// Spec 任务 3 要求"预留接口以便后续接入更强的 n-gram"：搜索层只认这个 trait。
+/// 两个实现：零实现 [`NoContext`]（unigram-only）与词库自训的
+/// [`crate::bigram::Bigram`]（mmap + fst 精确查表，返回**负代价 = 奖励**）。
+/// 不传 bigram 时引擎一律用 [`NoContext`]，代价与阶段 3 已验收的行为逐字节一致。
 pub trait Transition {
     /// 从句中的 `prev` 接到 `cur` 的额外代价；`prev = None` 表示句首。
     fn transition_cost(&self, prev: Option<WordRef>, cur: WordRef) -> Cost;

@@ -93,6 +93,38 @@ pub fn render(b: &Built) -> String {
             offset = sec.offset
         );
     }
+
+    // bigram：同一次 build 顺手训出来的 `.bgram`（阶段 3 任务 3）。数字全部来自训练器现算。
+    let _ = writeln!(s);
+    let _ = writeln!(
+        s,
+        "bigram（语料=词库自身：多音节词条按音节/字符边界切成两个已收录的词）"
+    );
+    let _ = writeln!(
+        s,
+        "----------------------------------------------------------------------"
+    );
+    let _ = writeln!(s, "落盘转移条数  : {}", b.bigram.pairs);
+    let _ = writeln!(s, "见证次数      : {}", b.bigram.witnesses);
+    let _ = writeln!(s, "有出边的左词数: {}", b.bigram.left_words);
+    let _ = writeln!(s, "增益≤0 未落盘 : {}", b.bigram.zero_gain);
+    let _ = writeln!(
+        s,
+        "跳过          : {} 条单音节、{} 条字符数≠音节数、{} 条块内序号>255",
+        b.bigram.single_syllable, b.bigram.char_mismatch, b.bigram.beyond_index_cap
+    );
+    let _ = writeln!(
+        s,
+        "量化上限      : ln {}",
+        ime_core::score::DEFAULT_BIGRAM_CAP
+    );
+    let _ = writeln!(s, "训练耗时      : {} ms", b.bigram.elapsed_ms);
+    let _ = writeln!(
+        s,
+        "产物体积      : {} ({} 字节)",
+        mib(b.bigram.file_bytes),
+        b.bigram.file_bytes
+    );
     s
 }
 
@@ -126,6 +158,12 @@ mod tests {
             sections: [Section::default(); 6],
             elapsed_ms: 1234,
             file_bytes: 2048,
+            bigram: crate::bigram::Trained {
+                pairs: 42,
+                witnesses: 77,
+                left_words: 30,
+                ..crate::bigram::Trained::default()
+            },
         }
     }
 
@@ -145,5 +183,14 @@ mod tests {
         assert!(text.contains("2.0 KiB (2048 字节)") || text.contains("0.0 MiB (2048 字节)"));
         assert!(text.contains("词条块区"));
         assert!(text.contains("12.34") || text.contains("1234 ms"));
+    }
+
+    /// bigram 的数字必须进报告：验收要看的就是"到底训出了多少对"。
+    #[test]
+    fn report_shows_bigram_counters() {
+        let text = render(&sample());
+        assert!(text.contains("落盘转移条数  : 42"), "{text}");
+        assert!(text.contains("见证次数      : 77"));
+        assert!(text.contains("有出边的左词数: 30"));
     }
 }

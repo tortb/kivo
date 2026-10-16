@@ -24,6 +24,7 @@ use ime_core::dict::{
 };
 use ime_core::syllable::{first_letter, id_of, normalize, SylId, ALL, COUNT, MAX_BYTES};
 
+use crate::bigram::{train, Row, Trained};
 use crate::parse::{DictSource, RawLine, Skip};
 
 /// 排序/布局期的一条词条。偏移都指向记录池 `pool`。
@@ -135,6 +136,12 @@ pub struct Built {
     pub elapsed_ms: u128,
     /// 文件总字节数。
     pub file_bytes: usize,
+    /// 同一次遍历顺手训出来的 bigram（`.bgram` 完整字节 + 统计）。
+    ///
+    /// 训练必须在 build 期做：只有这里能同时拿到词条的**最终坐标** `(块偏移, 块内序号)`，
+    /// 而坐标就是 `.bgram` 的键。词库落盘之后再算就得反推布局。
+    /// `pairs == 0` 时 `bytes` 为空，调用方跳过落盘（合成小词库会走到这一支）。
+    pub bigram: Trained,
 }
 
 impl Built {
@@ -432,6 +439,10 @@ fn layout(
     let mut blocks: Vec<(u32, u16, usize)> = Vec::new();
     let mut char_rows: Vec<(u32, u32, u32)> = Vec::new();
     let mut ini_rows: Vec<Ini> = Vec::new();
+    // 与 `kept` **同序**的词条坐标表：写第 n 条记录时把它的 `(base, 块内序号)` 记下来，
+    // bigram 训练要用最终坐标当键（见 `Built::bigram`）。分组循环天然是"按 kept 顺序"走的，
+    // 所以直接 push 就能对齐，末尾有长度自检。
+    let mut coords: Vec<Row> = Vec::with_capacity(kept.len());
 
     let mut i = 0usize;
     while i < kept.len() {
@@ -452,10 +463,25 @@ fn layout(
             )));
         }
         let block_offset = entries.len();
+        let Ok(block_base) = u32::try_from(block_offset) else {
+            return Err(BuildFail::Record(format!(
+                "词条区到了 {} 字节，超出块偏移的 u32 上限",
+                block_offset
+            )));
+        };
         entries.extend_from_slice(&(group.len() as u16).to_le_bytes());
-        for r in group {
+        for (pos, r) in group.iter().enumerate() {
             let off = entries.len();
             entries.extend_from_slice(range(pool, r.entry_off, r.entry_len));
+            coords.push(Row {
+                key_off: r.key_off,
+                key_len: r.key_len,
+                text_off: r.text_off,
+                text_len: r.text_len,
+                weight: r.weight,
+                base: block_base,
+                index: pos as u32,
+            });
             if r.cp != 0 {
                 char_rows.push((r.cp, r.weight, off as u32));
             }
@@ -467,6 +493,13 @@ fn layout(
             }
         }
         blocks.push((key_off, key_len, block_offset));
+    }
+    if coords.len() != kept.len() {
+        return Err(BuildFail::Record(format!(
+            "坐标表 {} 条与词条 {} 条不齐，训练结果不可信",
+            coords.len(),
+            kept.len()
+        )));
     }
 
     // ---- 简拼引用区 ----
@@ -536,6 +569,7 @@ fn layout(
 
     let mut source = [0u8; ime_core::dict::SOURCE_BYTES];
     source[..source_tag.len()].copy_from_slice(source_tag.as_bytes());
+    let body_crc = crc32(&body[HEADER_LEN..]);
     let header = ime_core::dict::Header {
         format_version: FORMAT_VERSION,
         flags: if initials_fst.is_empty() {
@@ -553,12 +587,15 @@ fn layout(
             .map(|d| d.as_secs())
             .unwrap_or(0),
         source,
-        body_crc32: crc32(&body[HEADER_LEN..]),
+        body_crc32: body_crc,
         sections,
     };
     let mut file = Vec::with_capacity(body.len());
     header.write(&mut file);
     file.extend_from_slice(&body[HEADER_LEN..]);
+
+    // bigram：拿**同一批**坐标与同一个 body CRC 训练，运行期才能对上号。
+    let bigram = train(pool, &coords, body_crc)?;
 
     Ok(Built {
         file_bytes: file.len(),
@@ -572,6 +609,7 @@ fn layout(
         char_pairs: char_rows.len(),
         sections,
         elapsed_ms: started.elapsed().as_millis(),
+        bigram,
     })
 }
 
@@ -612,7 +650,10 @@ fn initials_of(pool: &[u8], r: &Rec) -> Option<Ini> {
 }
 
 /// 有序唯一键 → `fst::Map` 字节。
-fn build_fst<I, K>(pairs: I) -> Result<Vec<u8>, BuildFail>
+///
+/// 对键的要求（**严格递增且不重复**）由 fst 自己把关：不满足就返回 `Err`，不静默丢。
+/// bigram 训练器共用这一条，所以两种索引的失败口径一致。
+pub(crate) fn build_fst<I, K>(pairs: I) -> Result<Vec<u8>, BuildFail>
 where
     I: Iterator<Item = (K, usize)>,
     K: AsRef<[u8]>,
@@ -705,12 +746,17 @@ fn need(buf: &[u8], at: usize, n: usize) -> Result<&[u8], BuildFail> {
     })
 }
 
-/// 落盘：先写同名 `.tmp` 再 rename，避免留下半个词库。
+/// 落盘：先写同名 `.tmp` 再 rename，避免留下半个产物。
+///
+/// 临时名用「原文件名 + `.tmp`」而不是写死 `.ridx.tmp` —— `build` 现在要落两个产物
+/// （`.ridx` 与 `.bgram`），两者不能共用同一个临时名。
 pub fn write_out(path: &Path, bytes: &[u8]) -> Result<(), BuildFail> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| BuildFail::Io(e.to_string()))?;
     }
-    let tmp = path.with_extension("ridx.tmp");
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, bytes).map_err(|e| BuildFail::Io(e.to_string()))?;
     std::fs::rename(&tmp, path).map_err(|e| BuildFail::Io(e.to_string()))?;
     Ok(())

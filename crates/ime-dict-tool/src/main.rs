@@ -44,8 +44,10 @@ fn main() -> ExitCode {
 fn usage() {
     eprintln!(
         "用法:
-  ime-dict-tool build [-o <out.ridx>] [--tag <来源标记>] [--report <文本文件>] [<*.dict.yaml>...]
+  ime-dict-tool build [-o <out.ridx>] [--bigram <out.bgram>] [--no-bigram] [--tag <来源标记>]
+                      [--report <文本文件>] [<*.dict.yaml>...]
                       不给文件时默认 {DEFAULT_DICT_DIR}/{{{DEFAULT_SOURCES:?}}}
+                      bigram 默认写到 -o 的同名 .bgram；--no-bigram 跳过训练（只出词库）
   ime-dict-tool verify <file.ridx>
   ime-dict-tool inspect <file.ridx> <拼音音节...> [--initials] [--char] [-n <条数>]
   ime-dict-tool header <file.ridx>"
@@ -54,6 +56,10 @@ fn usage() {
 
 struct Flags {
     out: PathBuf,
+    /// bigram 输出路径；`None` = 用 `-o` 同名换后缀 `.bgram`。
+    bigram: Option<PathBuf>,
+    /// `--no-bigram`：跳过训练（build 计时对照、或只想要词库时用）。
+    no_bigram: bool,
     tag: String,
     report: Option<PathBuf>,
     inputs: Vec<PathBuf>,
@@ -61,6 +67,8 @@ struct Flags {
 
 fn parse_build_args(args: &[String]) -> Result<Flags, String> {
     let mut out = PathBuf::from("build/zh-rime-ice.ridx");
+    let mut bigram = None;
+    let mut no_bigram = false;
     let mut tag = String::new();
     let mut report = None;
     let mut inputs = Vec::new();
@@ -72,6 +80,12 @@ fn parse_build_args(args: &[String]) -> Result<Flags, String> {
                 let v = args.get(i).ok_or("-o 需要参数")?;
                 out = PathBuf::from(v);
             }
+            "--bigram" => {
+                i += 1;
+                let v = args.get(i).ok_or("--bigram 需要参数")?;
+                bigram = Some(PathBuf::from(v));
+            }
+            "--no-bigram" => no_bigram = true,
             "--tag" => {
                 i += 1;
                 tag = args.get(i).ok_or("--tag 需要参数")?.clone();
@@ -107,6 +121,8 @@ fn parse_build_args(args: &[String]) -> Result<Flags, String> {
     }
     Ok(Flags {
         out,
+        bigram,
+        no_bigram,
         tag,
         report,
         inputs,
@@ -142,6 +158,25 @@ fn cmd_build(args: &[String]) -> Result<(), u8> {
     let text = report::render(&built);
     println!("{text}");
     println!("已写入 {}", f.out.display());
+    if f.no_bigram {
+        println!("已跳过 bigram 训练（--no-bigram）");
+    } else if built.bigram.pairs == 0 {
+        // 一个 pair 都没训出来（语料太小或全是单音节）：写个查不出东西的文件比不写更坑。
+        println!(
+            "未写 bigram：0 对转移（{} 次见证、{} 条字符数≠音节数被跳过）",
+            built.bigram.witnesses, built.bigram.char_mismatch
+        );
+    } else {
+        let path = f.bigram.unwrap_or_else(|| f.out.with_extension("bgram"));
+        write_out(&path, &built.bigram.bytes).map_err(print_err)?;
+        println!(
+            "已写入 {}（{} 对转移 / {} 次见证 / {} 字节）",
+            path.display(),
+            built.bigram.pairs,
+            built.bigram.witnesses,
+            built.bigram.file_bytes
+        );
+    }
     if let Some(path) = f.report {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(print_err)?;

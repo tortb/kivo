@@ -621,7 +621,7 @@ engine_key   P50 14.218µs | P90 34.402µs | P99 51.114µs | P999 76.524µs | ma
 |---|---|---|---|
 | 1 | 拼音切分（全枚举 + 手动 `'`） | **通过** | `ime-core` `segment.rs` 15 个单测：`ambiguity_xian_enumerates_every_structural_reading`、`apostrophe_is_a_hard_boundary`、`redundant_apostrophes_are_folded_not_rejected`、`v_written_umlaut_is_a_syllable`、`partial_tail_is_kept_for_preedit`、`enumeration_is_bounded_and_terminates_on_blowup`；引擎侧 `apostrophe_separates_syllables_while_composing` |
 | 2 | 音节格 + 增量构建 + 退格回退 | **通过**，退格实现方式偏离（**D9**：账本 ≠ 字面快照） | `lattice.rs`：`incremental_build_is_identical_to_rebuild`、`real_dict_lattice_matches_rebuild_and_stays_inside_budget`、`per_key_lookups_stay_inside_the_derived_bound`、`apostrophe_blocks_edges_from_crossing_it`、`unsegmentable_input_yields_an_empty_lattice_without_panicking` |
-| 3 | 语言模型 unigram + bigram（mmap） | unigram **通过**；**bigram 未通过（根本没做）**；octagram 调研 **通过** | unigram 口径见 §3.1，`score.rs`：`cost_decreases_as_weight_increases`、`phrase_is_cheaper_than_its_two_halves`、`no_context_adds_nothing`（后者就是给 n-gram 预留的空实现）、
+| 3 | 语言模型 unigram + bigram（mmap） | unigram **通过**；**bigram 未通过（已实现并实测，结论为负，见 §11）**；octagram 调研 **通过** | unigram 口径见 §3.1，`score.rs`：`cost_decreases_as_weight_increases`、`phrase_is_cheaper_than_its_two_halves`、`no_context_adds_nothing`（后者就是给 n-gram 预留的空实现）、
 `boundary_cost_rescues_words_from_being_split`（用真实权重钉住"碎拆"病灶与先验的修复）；
 切分点先验见 §3.4 与 §8；bigram 阻塞在 **D1**；调研见 §3.5 |
 | 4 | Viterbi + beam，beam=32 / 每音节备选≤6 均可配置 | **通过**（"≤6"的读法待确认 **D10**） | `search.rs`：`pruning_does_not_change_the_optimum_under_a_context_free_cost`、`out_of_range_params_are_clamped_not_rejected`、`real_dict_sentences_convert_and_pruning_is_monotone`、`longest_words_cover_the_whole_sentence`、`apostrophe_reaches_the_two_syllable_word_but_not_the_glued_one` |
@@ -983,3 +983,76 @@ xianzai  preedit=xianzai
 
 结论不变：**CI 现在确实是红的，我不 promote、不调阈值、不摘场景**，
 红的原因有对照组级别的证据，真实成本由 §8.8 与 D17 单独记账。
+
+## 11. 词库自训 bigram：实现了、量了、**结论是否定的**（Spec 任务 3 的 bigram 仍未通过）
+
+原本我把 bigram 挂成 D1（『要外部语料』）等用户裁决。Spec 阶段 3 任务 3 的原话是
+「先实现 unigram + bigram（词级），数据**可由词库权重近似训练**」—— 它已经给了数据来源，
+我却拿『语料从哪来』当阻塞理由，这是第二次犯 §8 记过的那个毛病。所以本轮按 Spec 的字面做。
+
+### 11.1 方案（词库自己当语料）
+
+一条多音节词条 T = W1+W2（文本能按音节边界切成两段、两段各自也是词条）就是
+「W1 之后可以接 W2」的一次**带权次见证**：「火车票」见证 (火车→票)。训练在
+`ime-dict-tool build` 里做（那里所有词条的 `(base,index)` 坐标已经定死），产出**独立文件**
+`*.bgram`：64 字节头（magic / version / pair 数 / **训练所用词库的 CRC32** / 头 CRC）
++ 一段 `fst::Map`（键 = 10 字节 `left.base‖left.index‖right.base‖right.index`，
+值 = 量化到 `bonus×1000` 的整数）。**RIDX v1 一个字没改**。运行期 `Bigram::open(path,
+expect_dict_crc32)` 走 mmap 并实现 `score::Transition`，返回**负代价 = 奖励**；bonus 在训练期按
+`pmi = ln((cnt(L,R)/total(L)) / (w(R)/Σw))` 算好并夹到 `DEFAULT_BIGRAM_CAP = 4.0`；
+**没被见证的 pair 一律 0**（整体退回 §8.8 的 unigram 行为，有测试钉住）。
+引擎默认**不装** bigram；装与不装两条路都有测试。
+
+规模实测：937,467 条词条 → **865,837 次见证** → `.bgram` **8,433,206 字节（8.04 MiB）**。
+
+### 11.2 否定结论（两条都是硬数字）
+
+| 指标 | bigram OFF | bigram ON | 判定 |
+|---|---|---|---|
+| 黄金集首选正确率 | **214/223 = 96.0%** | **211/223 = 94.6%** | **−1.4 个百分点** |
+| 每键 P50（debug、448 键/轮，取第 3 轮） | 73.0µs | **842.5µs** | 破 P50 < 0.5ms |
+| 每键 P99 | 252.8µs | **3026.1µs** | **破 P99 < 2ms 红线** |
+| 每键 P999 | 307.5µs | 3564.6µs | — |
+
+两条独立的原因各自足以否掉它：
+
+1. **信号方向不对**。「两个词曾被拼进同一条词条」不等于「它们在该上下文里相邻」，
+   它同时给同音错字对发加分，所以既修不了 §8.6 那 9 条同音字，还挤掉了 3 条本来对的。
+   词库自训只给得出「能不能连」这种弱证据，给不出「该不该连」—— 后者要真实文本里的
+   P(后词|前词)，也就是 D1 说的外部语料。**这次不是推测，是量出来的。**
+2. **每条边一次跨 8 MiB mmap 的 fst 遍历**，乘在整条 DP 上就是 11.5 倍。
+   顺带挖出我自己写死的一句错话：`fst::Map::new` **不是**只读几个定长整数，它要解码文件头里的
+   metadata，每次几微秒。原实现把它放在 `transition_cost` 里（每键上千次）⇒ 慢到 13 倍；
+   改成 `open` 时建好一次句柄后仍要 11.5 倍。也就是说**最慢的那部分本来是我造的**，
+   但修掉之后剩下的仍然过不了红线。`score.rs`/`bigram.rs` 里那句「实测开销可忽略」已划掉重写；
+   规矩照旧：**没跑过的数字不许写成实测**。
+
+所以阶段 3 任务 3 的 bigram 记 **未通过**，理由从「等 D1 决策」换成
+「**词库自训这条路已实测走不通**」—— 这个说法比原来有用：D1 现在只剩
+「要不要引入外部真实语料」这一个真问题。代码不删（trainer、`.bgram` 格式、mmap 加载、
+`Transition` 装配、测试全在），换成语料训练只是**换 build 期那一步**，运行期与格式不动。
+
+### 11.3 顺带修掉一个真 bug（阶段 3 原验收对它免疫，因为当时代价与上下文无关）
+
+`search.rs` 的 `Hyp` 原来只记 `(from, slot)`，回溯时固定取「那一列的最优假设」。
+代价与上下文无关时这没问题（所以 §3.3 和现有测试都测不出来）；一旦 `transition_cost`
+依赖前驱，同一条边从不同前驱接出来代价不同，只记 `(from, slot)` 就等于丢了「哪个前驱」，
+回溯出的路径会和记录的价格不一致。现在 `Hyp` 多一个 `parent`（列内下标），
+`best_path` 按 parent 链逐跳走。**这是 bigram 逼出来的发现，值回它自己的成本。**
+
+### 11.4 出厂配置（不装 bigram）本轮复测，以及门禁为什么还是红的
+
+`search.rs` 多了一个 `parent` 字段之后重量（debug、`taskset -c 1`、跑批时 1 分钟负载 **4.12**）：
+
+```text
+engine_key  P50 72.248µs | P90 176.581µs | P99 277.035µs | P999 355.194µs | max 6812.845µs
+            n=20160 reps=5
+gate        FAIL engine_key（P99 277.035µs，基线 228.725µs，比值 1.21x，上限 1.20x）
+```
+
+同一份代码在负载 2.14 下量到的是 P99 268.806µs（1.18x，PASS）。也就是说
+**这次红有 3/4 是负载，1/4 是 `parent` 字段本身**；绝对红线（P50<0.5ms、P99<2ms）
+用了 13.9%，仍然宽。我不 promote、不动 20% 阈值、不摘场景 —— 这正是 §10.1 与 D16/D17
+摊开的那笔账，代价现在看得更清楚了：**相对门禁在这台机器上已经不具有 5% 分辨率**，
+任何 <5% 的真退化都读不出来，也分不清是环境还是代码。D17 因此需要早点定，
+别拖到阶段 4 第一次跑批。
