@@ -37,7 +37,10 @@ pub const MAX_ALTERNATIVES: usize = 6;
 /// 一条路径最多几步：每步至少吃一个字节，而输入至多 [`MAX_INPUT_BYTES`] 字节。
 pub const MAX_PATH_STEPS: usize = MAX_INPUT_BYTES;
 
-/// 起始假设的回指针哨兵：真实边的序号上界是 [`crate::lattice::MAX_EDGES_PER_POS`]，远小于它。
+/// 起始假设的回指针哨兵：`slot` 的真实上界是"一行的两格预算之和"
+/// （`MAX_EDGES_PER_POS + MAX_FUZZY_EDGES_PER_POS`，阶段 4 起边区拆成了两格），
+/// 仍然远小于它。哨兵必须**严格大于**任何合法 `slot`，否则起始假设会被 `word_of`
+/// 误读成"来自某条边"，bigram 上下文就凭空多出一跳。
 const ROOT: u8 = u8::MAX;
 
 /// 搜索参数。超出上限的值**被夹紧**而不是报错 —— 配置界面应回显夹紧后的有效值。
@@ -206,11 +209,13 @@ impl Search {
             // 先整段拷出来：`push` 会写别的列，而这里的读与写都是 `self` 的可变借用。
             let mut live = [ZERO; MAX_ALTERNATIVES];
             live[..n].copy_from_slice(&self.hyps[from][..n]);
-            let edges = lat.edges_from(from);
             for (parent, h) in live[..n].iter().copied().enumerate() {
                 let prev = self.word_of(lat, &h);
                 let parent = parent as u8;
-                for (slot, edge) in edges.iter().enumerate() {
+                // 两格预算都要考察：只走标准区的话，模糊边虽然建进了格子，
+                // 却永远进不了排序 —— 阶段 4 的模糊音就等于没接。
+                // `all_edges_from` 先标准后模糊，`slot` 的下标语义与格子的行布局一致。
+                for (slot, edge) in lat.all_edges_from(from).enumerate() {
                     stats.visits += 1;
                     let cost = h.cost
                         + score.edge_cost(edge)
@@ -251,9 +256,12 @@ impl Search {
         let mut slot = 0usize;
         while pos > 0 {
             let h = *self.hyps[pos].get(slot)?;
+            // `slot` 是 `run` 里按 `all_edges_from` 的到达顺序记下的下标，回溯就必须用
+            // **同一个顺序**取边：两格预算在内存里不连续，切片下标在这里不再可用，
+            // `nth` 是它的等价写法（一列至多两格预算之和条，取第 slot 条是常数级）。
             let edge = lat
-                .edges_from(usize::from(h.from))
-                .get(usize::from(h.slot))?;
+                .all_edges_from(usize::from(h.from))
+                .nth(usize::from(h.slot))?;
             if out.len >= MAX_PATH_STEPS {
                 return None;
             }
@@ -290,12 +298,15 @@ impl Search {
     }
 
     /// 假设所来自的词条；起始假设没有前驱。
+    ///
+    /// 取边同样走 `all_edges_from`：这一列的第 `slot` 条可能是模糊边，
+    /// 只查标准区就会把模糊前驱当成"没有前驱"，bigram 于是在最关键的那一跳上失效。
     fn word_of(&self, lat: &Lattice, h: &Hyp) -> Option<WordRef> {
         if h.slot == ROOT {
             return None;
         }
-        lat.edges_from(usize::from(h.from))
-            .get(usize::from(h.slot))
+        lat.all_edges_from(usize::from(h.from))
+            .nth(usize::from(h.slot))
             .map(WordRef::of)
     }
 

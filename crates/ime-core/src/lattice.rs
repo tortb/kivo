@@ -30,12 +30,14 @@
 //!
 //! # 内存
 //!
-//! 固定容量按区算：边区 `COLUMNS × MAX_EDGES_PER_POS × size_of::<Edge>()`、
+//! 固定容量按区算：边区 `COLUMNS × EDGE_ROW × size_of::<Edge>()`（一行里前
+//! [`MAX_EDGES_PER_POS`] 槽标准、后 [`MAX_FUZZY_EDGES_PER_POS`] 槽模糊，D21 = B）、
 //! 前缀状态区**两格预算** `COLUMNS × (MAX_STATES_PER_POS + MAX_FUZZY_STATES_PER_POS) × size_of::<State>()`、
 //! 退格账 `COLUMNS × MAX_MARKS_PER_POS × size_of::<Mark>()`。
-//! 阶段 4 接线前的实测总数约 220 KB（阶段 3 文档口径），接线后涨了约八成 ——
-//! 这是 D20=B「模糊变体不挤标准槽」的明确代价，实数由
-//! `crates/ime-dict-tool/tests/lattice.rs::lattice_memory_footprint_is_reported` 打印。
+//! 阶段 4 接线前的实测总数约 220 KB（阶段 3 文档口径），现在约 **484 KB**
+//! （`crates/ime-dict-tool/tests/lattice.rs` 的容量用例打印实数）。
+//! 涨的两笔分别就是 D20=B（状态两格预算）与 D21=B（边两格预算）的明确代价 ——
+//! 两次都选了"用固定内存换标准拼音的预算不被挤占"，因为它们各自都有实测掉幅数字。
 //! 构造后不再增长，所以 `Lattice` 应当放在堆上（`Box::new(Lattice::new())`）。
 //! 按键路径上 `extend` 不做任何堆分配。
 
@@ -77,13 +79,33 @@ pub const MAX_STATES_PER_POS: usize = 16;
 /// 8 给的是"末尾几个起点同时都带变体"的余量。撞上限就按 [`ExtendStats::dropped_states`]
 /// 记账，不偷偷挤掉标准槽。
 pub const MAX_FUZZY_STATES_PER_POS: usize = 8;
-/// 单个起点保留的出边数。
+/// 单个起点保留的**标准拼音**出边数。
+///
+/// **这一格容量就是阶段 3 已签字的那一份**：模糊变体不进这里（决策 D21 = B，
+/// 见 `docs/phase-4.md` §7）。为什么必须分开：边桶按**起点**归档，而构建循环是
+/// `for end` 升序 ⇒ 跨度最长的边（整词）永远最后追加；模糊 fan-out 把桶提前装满，
+/// 最先被挤掉的正是整词边 —— 实测 `shangwu→上午`、`shangban→上班`、`chengshi→城市`
+/// 在开模糊音后**整条边从格子里消失**（`dropped_edges` 0→2/5/7，起点 0 的边 30/31→64 满），
+/// 于是标准拼音首选正确率掉 7–14pp，且加大惩罚分只能收窄一点点（[0,4] 全区间都救不回来）。
 pub const MAX_EDGES_PER_POS: usize = 64;
+/// 同一起点给模糊变体的专用出边预算（与上面那 64 个**分开**，互不挤占）。
+///
+/// 为什么是 32：一个起点最多有 `MAX_SYLLABLE_BYTES=7` 个跨度，每个跨度取
+/// [`MAX_EDGES_PER_SPAN`]=8 条词条，理论 56；但一个跨度的变体至多 [`crate::fuzzy::MAX_VARIANTS`]
+/// =4 条键、而绝大多数键在词库里不存在（被前缀集合直接挡掉），32 给的是"末尾几个跨度都带变体"
+/// 的余量。撞上限按 [`ExtendStats::dropped_edges`] 记账，绝不挤占标准槽位。
+///
+/// 分成两格还顺手保证了**历史无关**：增量构建与整体重建里，每个区内部的到达顺序
+/// 都是"终点升序"，所以桶满时两边丢掉的是同一批边 —— 这是
+/// `incremental_build_is_identical_to_rebuild` 那条已签字属性的前提。
+pub const MAX_FUZZY_EDGES_PER_POS: usize = 32;
 /// 一个拼音键只取权重最高的前这么多条词条进格（块本身已按权重降序）。
 pub const MAX_EDGES_PER_SPAN: usize = 8;
 /// 见模块头：`MAX_SYLLABLE_BYTES × (两个预算的状态数 + 1)` 的 ceil
 /// = `7 × (16 + 8 + 1)` = 175。
 pub const MAX_MARKS_PER_POS: usize = 192;
+/// 一个起点的出边行长度 = 标准区 + 模糊区（见 [`Lattice::edges`]）。
+const EDGE_ROW: usize = MAX_EDGES_PER_POS + MAX_FUZZY_EDGES_PER_POS;
 
 /// 一条边：从某起点到 `to`，指向词库 `(块偏移, 块内序号)` 处的一条词条。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,11 +150,18 @@ impl State {
     };
 }
 
-/// 退格账：某个终点的构建给起点列 `start` 追加了 `n` 条边。
+/// 退格账：某个终点的构建给起点列 `start` 追加了多少条边，**两格预算各记一个数**。
+///
+/// 为什么必须拆开：undo 只做 `count -= n`，前提是每个区都是纯追加。合并成一个 `n`
+/// 就没法知道该从哪一格退回去；而"覆盖一个已经在桶里的槽位"那种写法会让账本
+/// 与桶内容脱节（阶段 3 §6.6 停手时点明的正是这个耦合）。
 #[derive(Clone, Copy)]
 struct Mark {
     start: u8,
+    /// 标准拼音区追加的条数。
     n: u8,
+    /// 模糊变体区追加的条数。
+    nf: u8,
 }
 
 /// 构建所需的只读上下文，打包成一次传参（也让 `expand` 的参数个数待在 clippy 限制内）。
@@ -156,7 +185,13 @@ struct Span {
     penalty: Cost,
 }
 
-const NO_MARK: Mark = Mark { start: 0, n: 0 };
+/// 账本空槽的填充值。`undo` 只走 `0..mark_count[end]`，空槽永不被读，
+/// 所以它不需要哨兵 —— 填两个 0 只是为了让 `Mark` 能当 const 数组初值用。
+const NO_MARK: Mark = Mark {
+    start: 0,
+    n: 0,
+    nf: 0,
+};
 
 /// [`Lattice::extend`] 的度量。溢出计数是**可观测**的：
 /// 格子被裁掉多少直接决定候选质量，不能只靠"看起来能跑"。
@@ -182,8 +217,14 @@ pub struct ExtendStats {
 /// 音节格。固定容量，构造之后不再增长。
 #[derive(Clone)]
 pub struct Lattice {
-    edges: [[Edge; MAX_EDGES_PER_POS]; COLUMNS],
+    /// 每个起点的出边行：**前 [`MAX_EDGES_PER_POS`] 槽是标准拼音专用区，
+    /// 后面 [`MAX_FUZZY_EDGES_PER_POS`] 槽是模糊变体专用区**（决策 D21 = B）。
+    /// 一个数组两段，是为了让 `Edge` 的布局与退格账本都保持"每区纯追加"。
+    edges: [[Edge; EDGE_ROW]; COLUMNS],
+    /// 标准区已用槽数（从行首往后长）。
     edge_count: [u16; COLUMNS],
+    /// 模糊区已用槽数（从 `MAX_EDGES_PER_POS` 往后长）。
+    fuzzy_edge_count: [u16; COLUMNS],
     /// 标准拼音的状态预算（D20=B：模糊变体永远不进这一格）。
     states: [[State; MAX_STATES_PER_POS]; COLUMNS],
     state_count: [u8; COLUMNS],
@@ -214,8 +255,9 @@ impl Lattice {
                 weight: 0,
                 syllables: 0,
                 penalty: 0.0,
-            }; MAX_EDGES_PER_POS]; COLUMNS],
+            }; EDGE_ROW]; COLUMNS],
             edge_count: [0; COLUMNS],
+            fuzzy_edge_count: [0; COLUMNS],
             states: [[State::EMPTY; MAX_STATES_PER_POS]; COLUMNS],
             state_count: [0; COLUMNS],
             fuzzy_states: [[State::EMPTY; MAX_FUZZY_STATES_PER_POS]; COLUMNS],
@@ -233,7 +275,11 @@ impl Lattice {
         self.tail
     }
 
-    /// 从位置 `from` 出发的边；`from` 越界返回空切片。
+    /// 从位置 `from` 出发的**标准拼音**边；`from` 越界返回空切片。
+    ///
+    /// 刻意只返回标准区那一段：阶段 3 那批已签字断言（以及"每列 ≤ `MAX_EDGES_PER_POS`"
+    /// 这类容量口径）说的就是这一格预算的形状，把它改成"两段合一"等于让回归红线
+    /// 失去可对照的对象。要看全量请走 [`Self::all_edges_from`]。
     #[must_use = "查询结果需要被使用"]
     pub fn edges_from(&self, from: usize) -> &[Edge] {
         match self.edge_count.get(from) {
@@ -242,9 +288,39 @@ impl Lattice {
         }
     }
 
+    /// 从位置 `from` 出发的**模糊变体**边；`from` 越界返回空切片。
+    ///
+    /// 单列出来而不并进 `edges_from`，是因为搜索层要按区给代价与可观测性口径：
+    /// "标准预算被变体挤掉"这件事必须能一眼量出来（`docs/phase-4.md` §7.2 就是这么定位到的）。
+    #[must_use = "查询结果需要被使用"]
+    pub fn fuzzy_edges_from(&self, from: usize) -> &[Edge] {
+        match self.fuzzy_edge_count.get(from) {
+            Some(n) => {
+                let n = usize::from(*n);
+                &self.edges[from][MAX_EDGES_PER_POS..MAX_EDGES_PER_POS + n]
+            }
+            None => &[],
+        }
+    }
+
+    /// 从位置 `from` 出发的**全部**边：先标准区、后模糊区。
+    ///
+    /// 生产消费方（搜索、候选池）要用它 —— 只读标准区会让模糊候选在格子里存在、
+    /// 却永远进不了排序。返回迭代器而不是切片，是因为两格预算在内存里不连续；
+    /// `chain` 是零分配的（边本身仍在 `self.edges` 里原地读）。
+    /// 顺序稳定（标准段在前）同时保证 [`Self::edges_from`] 的下标语义：
+    /// 搜索层的回指下标 `slot` 在增量与重建两条路上指到同一条边。
+    #[must_use = "查询结果需要被使用"]
+    pub fn all_edges_from(&self, from: usize) -> impl Iterator<Item = &Edge> + '_ {
+        self.edges_from(from)
+            .iter()
+            .chain(self.fuzzy_edges_from(from))
+    }
+
     /// 回到新建状态。
     pub fn clear(&mut self) {
         self.edge_count = [0; COLUMNS];
+        self.fuzzy_edge_count = [0; COLUMNS];
         self.state_count = [0; COLUMNS];
         self.fuzzy_state_count = [0; COLUMNS];
         self.mark_count = [0; COLUMNS];
@@ -301,10 +377,21 @@ impl Lattice {
             self.state_count[end] = 0;
             self.fuzzy_state_count[end] = 0;
             self.mark_count[end] = 0;
+            // "起点列还得是空的"这个不变量对两区各自成立，所以两遍都要查：只查标准区的话，
+            // 模糊区的残留就是**静默**的 —— 计数从非 0 起长，最坏情况把写位推过行尾。
             debug_assert_eq!(
                 self.edge_count[end], 0,
                 "终点 {end} 的起点列应当还是空的：它只能由更晚的终点填充"
             );
+            debug_assert_eq!(
+                self.fuzzy_edge_count[end], 0,
+                "终点 {end} 的起点列应当还是空的：它只能由更晚的终点填充"
+            );
+            // 归零放在断言之后：先归零等于把上面那条自检拆掉。
+            // 标准区没有这一行不是漏写 —— 它的"必为 0"由 `clear` 与 `undo` 两个入口共同保证，
+            // 阶段 3 已按这个口径签字；模糊区是新加的一格，还没有等量的实测证据，
+            // 于是留一次数组写兜底：真有残留时槽位被**覆写**，而不是往后顶。
+            self.fuzzy_edge_count[end] = 0;
             for len in 1..=MAX_SYLLABLE_BYTES.min(end) {
                 let p = end - len;
                 let Some(typed) = syllable_of(&buf[p..end]) else {
@@ -353,12 +440,17 @@ impl Lattice {
         for end in (target + 1..=self.tail).rev() {
             for slot in 0..usize::from(self.mark_count[end]) {
                 let mark = self.marks[end][slot];
-                let col = &mut self.edge_count[usize::from(mark.start)];
-                match usize::from(*col).checked_sub(usize::from(mark.n)) {
-                    Some(rest) => *col = u16::try_from(rest).unwrap_or(u16::MAX),
-                    // 账对不上说明上面"每终点的起点数有界"的推导错了。
-                    // 宁可标记 dirty 让下一次整体重建，也不带着错的账继续走。
-                    None => self.dirty = true,
+                let start = usize::from(mark.start);
+                // 两格预算各退各的：账本合并成一个数就不知道该从哪一格退回去，
+                // 而退错格是**悄悄**的错（少退留残边，多退吃掉后来者）。
+                // 任一格对不上都只置 dirty、不 panic：账对不上说明模块头"每终点的起点数有界"
+                // 的推导破了，宁可下一次整体重建，也不带着错的账继续走 —— 按键路径上
+                // 崩一次比慢一次严重得多。
+                if !Self::roll_back(&mut self.edge_count, start, mark.n) {
+                    self.dirty = true;
+                }
+                if !Self::roll_back(&mut self.fuzzy_edge_count, start, mark.nf) {
+                    self.dirty = true;
                 }
             }
             self.mark_count[end] = 0;
@@ -368,8 +460,26 @@ impl Lattice {
         self.tail = target;
     }
 
-    /// 记录"终点 `end` 给起点列 `start` 追加了 `n` 条边"。
-    fn mark(&mut self, end: usize, start: u8, n: u8) {
+    /// 把起点列 `start` 的边计数退回 `n` 条；返回 `false` = 账对不上。
+    ///
+    /// 为什么单独抽出来：两区共用同一条"只做减法"的规则，写两遍必然一路改漏。
+    /// 退回的是**计数**而不是槽位内容，前提是每个区都纯追加 —— 这也是 [`Mark`] 拆两个字段的原因。
+    fn roll_back(counts: &mut [u16; COLUMNS], start: usize, n: u8) -> bool {
+        match usize::from(counts[start]).checked_sub(usize::from(n)) {
+            Some(rest) => {
+                // 夹紧而不溢出：`usize` 退回来的数在正常路径上必然 ≤ u16::MAX，
+                // 走 `unwrap_or` 那一支时账已经不可信了，宁可留个大数让容量断言去发现。
+                counts[start] = u16::try_from(rest).unwrap_or(u16::MAX);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 记录"终点 `end` 给起点列 `start` 追加了 `n` 条标准边、`nf` 条模糊边"。
+    ///
+    /// 两个数必须分开传：见 [`Mark`] 的注释 —— 合并就退不回正确的格子。
+    fn mark(&mut self, end: usize, start: u8, n: u8, nf: u8) {
         let used = usize::from(self.mark_count[end]);
         debug_assert!(
             used < MAX_MARKS_PER_POS,
@@ -381,11 +491,14 @@ impl Lattice {
         }
         for slot in &mut self.marks[end][..used] {
             if slot.start == start {
-                slot.n += n;
+                // saturating 而不是 `+=`：账本是 u8，一旦回绕就记成了一个**小数**，
+                // undo 于是退不干净，残边会一路活到下一轮 —— 这种错比撞上限更难查。
+                slot.n = slot.n.saturating_add(n);
+                slot.nf = slot.nf.saturating_add(nf);
                 return;
             }
         }
-        self.marks[end][used] = Mark { start, n };
+        self.marks[end][used] = Mark { start, n, nf };
         self.mark_count[end] += 1;
     }
 
@@ -441,16 +554,38 @@ impl Lattice {
             return;
         }
         stats.lookups += 1;
+        // 这个跨度的边进哪一格，由 `penalty` 在循环外一次定死：`expand` 给同一块词条用的
+        // 是同一个惩罚（前驱累计 + 本次变体），所以同一个 `expand_one` 里的边是**同质**的。
+        // 分成两格（决策 D21 = B）就是为了长短跨度不再抢同一份预算：整词边永远最后追加，
+        // 共享桶时它正是第一个被变体挤掉的那条 —— `docs/phase-4.md` §7.2 的实测病灶。
+        let fuzzy = penalty > 0.0;
+        // 注意口径：分区**只看惩罚**，不看"这条键是不是变体查出来的"。
+        // 所以把惩罚配成 0 就等于自愿退回共享桶（`fuzzy_penalty_scan_on_standard_golden`
+        // 里 penalty=0 那一档仍是 −14.3pp，就是这个原因）：要保住标准整词边，
+        // 惩罚必须 > 0，而不是靠格子替它兜底。
+        // 模糊区的行内基准下标：两格预算共处一行、互不重叠，所以变体写得再满也碰不到标准槽。
+        let row_base = if fuzzy { MAX_EDGES_PER_POS } else { 0 };
+        let cap = if fuzzy {
+            MAX_FUZZY_EDGES_PER_POS
+        } else {
+            MAX_EDGES_PER_POS
+        };
         let mut pushed = 0u8;
         if let Some(block) = ctx.dict.block(key) {
             let base = block.base();
             for (index, entry) in block.iter().enumerate().take(MAX_EDGES_PER_SPAN) {
-                let col = &mut self.edge_count[usize::from(start)];
-                if usize::from(*col) >= MAX_EDGES_PER_POS {
+                let col = if fuzzy {
+                    &mut self.fuzzy_edge_count[usize::from(start)]
+                } else {
+                    &mut self.edge_count[usize::from(start)]
+                };
+                // 超上限的条目照旧进 `dropped_edges`：这个数字是"候选质量被容量吃掉多少"
+                // 的唯一可观测出口，分不分格都不许把它藏起来。
+                if usize::from(*col) >= cap {
                     stats.dropped_edges += 1;
                     break;
                 }
-                self.edges[usize::from(start)][usize::from(*col)] = Edge {
+                self.edges[usize::from(start)][row_base + usize::from(*col)] = Edge {
                     to: end as u8,
                     base,
                     index: u8::try_from(index).unwrap_or(u8::MAX),
@@ -463,7 +598,14 @@ impl Lattice {
             }
         }
         if pushed > 0 {
-            self.mark(end, start, pushed);
+            // 记进对应的那一格：`undo` 只会做减法，把模糊边记到标准账上就退错格
+            // （另一格则永远退不干净，残边活到下一轮）。
+            self.mark(
+                end,
+                start,
+                if fuzzy { 0 } else { pushed },
+                if fuzzy { pushed } else { 0 },
+            );
         }
         // 没命中也保留状态：`[zhong, guo]` 既本身是词、又可能是更长词的前缀，
         // 在这里丢掉就再也接不回去。二元前缀集只保证"可能有更长的键"，

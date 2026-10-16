@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ime_core::dict::Dict;
+use ime_core::fuzzy::{FuzzyConfig, FuzzyTable};
 use ime_core::lattice::{Lattice, MAX_EDGES_PER_POS, MAX_STATES_PER_POS};
 use ime_core::prefix::KeyPrefixes;
 
@@ -52,6 +53,10 @@ fn fixture() -> (PathBuf, Dict, KeyPrefixes) {
 /// 一条边的外部可见形状：(终点, 块偏移, 序号, 权重, 音节数)。
 type EdgeShape = (u8, u32, u8, u32, u8);
 
+/// 同上但**带上惩罚分**：两格预算分开之后，"标准边没被挤掉"这句话必须能区分
+/// 惩罚 0 与惩罚非 0 的两批边，否则形状比较退化成了只比标准区。
+type AllEdgeShape = (u8, u32, u8, u32, u8, ime_core::score::Cost);
+
 /// 只比对外部形状：每列的边。
 fn shape(l: &Lattice) -> Vec<Vec<EdgeShape>> {
     (0..l.tail())
@@ -59,6 +64,20 @@ fn shape(l: &Lattice) -> Vec<Vec<EdgeShape>> {
             l.edges_from(p)
                 .iter()
                 .map(|e| (e.to, e.base, e.index, e.weight, e.syllables))
+                .collect()
+        })
+        .collect()
+}
+
+/// 同上，但走 `all_edges_from`：两格预算一起比。
+///
+/// 为什么单开一个而不是给 `shape` 加参数：阶段 3 那批断言的口径就是"标准桶"，
+/// 把它改成"两桶合一"会让那些已签字的比较失去对象。
+fn all_shape(l: &Lattice) -> Vec<Vec<AllEdgeShape>> {
+    (0..l.tail())
+        .map(|p| {
+            l.all_edges_from(p)
+                .map(|e| (e.to, e.base, e.index, e.weight, e.syllables, e.penalty))
                 .collect()
         })
         .collect()
@@ -125,6 +144,74 @@ fn incremental_build_is_identical_to_rebuild() {
         shape(&fresh),
         "退格后重打同串必须得到同一份格子"
     );
+    drop(dict);
+    std::fs::remove_file(&path).expect("临时词库可删");
+}
+
+/// D21 = B 的钉子：模糊变体**一个标准槽都不许占**。
+///
+/// 为什么挑 `haoreng`：词库里有标准双音节词 `好人 hao ren`，而 `ren` 与 `reng` 同时是
+/// 合法音节、默认表的 `-n ↔ -ng` 正把它们连起来。构建循环按**终点升序**走，
+/// 于是起点 0 这一列上先后出现两条整词边：终点 6 的标准边（打对了）与终点 7 的
+/// 模糊边（打错了）。这正是 `docs/phase-4.md` §7.2 那张取证表（`shangban/shangwu/chengshi`）
+/// 的合成版 —— 两区共用一个桶时，最后到达的长跨度边最先被挤掉，标准侧的症状是
+/// "整个候选池里都没有"，惩罚分修不了它，所以必须由布局本身来保证。
+#[test]
+fn fuzzy_edges_do_not_evict_standard_edges() {
+    let (path, dict, prefixes) = fixture();
+    let table = FuzzyTable::new(&FuzzyConfig::default());
+    let input = b"haoreng";
+
+    // 关掉模糊音的那一份是**对照物**：阶段 3 签字的标准区形状就是它，
+    // 只比"边还在"比不出"槽位顺序也没被推后"这一层。
+    let mut off = Box::new(Lattice::new());
+    off.rebuild(&dict, &prefixes, input, None);
+    let mut lat = Box::new(Lattice::new());
+    lat.rebuild(&dict, &prefixes, input, Some(&table));
+
+    // (a) 标准整词边还在 `edges_from(0)`。这个访问器只描述标准区，
+    //     所以这两句说的就是"变体没往这儿写"：边还在，而且这一格里全是惩罚 0 的边。
+    let at0 = lat.edges_from(0);
+    assert!(
+        at0.iter().any(|e| e.to == 6 && e.syllables == 2),
+        "开模糊音后应仍有 0→6 的标准整词边「好人」，实得 {at0:?}"
+    );
+    assert!(
+        at0.iter().all(|e| e.penalty == 0.0),
+        "标准区里不该出现惩罚非零的边，实得 {at0:?}"
+    );
+    // (a+) 比 (a) 更严的一句：标准区**逐槽**与关掉模糊音时一致 —— 两格预算分开之后，
+    //      开不开模糊音读到的标准边必须一模一样，阶段 3 的 96.0% 就是钉在这个形状上的。
+    //      共享桶的老布局过不了这一条，因为变体边会直接混进 `shape` 里。
+    assert_eq!(
+        shape(&lat),
+        shape(&off),
+        "开模糊音改变了标准区桶的内容或顺序，D21 = B 的\"标准预算与阶段 3 逐槽一致\"就破了"
+    );
+    // (b) 模糊区确实被用上了：没有竞争者的话 (a) 就是空话，共享桶也不会漏任何东西。
+    let fz0 = lat.fuzzy_edges_from(0);
+    assert!(
+        lat.all_edges_from(0).any(|e| e.penalty > 0.0),
+        "起点 0 应至少有一条惩罚非零的模糊边，否则本用例没在比较任何竞争，实得 {fz0:?}"
+    );
+    assert!(
+        fz0.iter().any(|e| e.to == 7 && e.syllables == 2),
+        "0→7 的模糊整词边应落在模糊专用区里，实得 {fz0:?}"
+    );
+
+    // (c) 这套布局必须守住那条已签字的属性：逐键 `extend` 与一次性 `rebuild` 给出
+    //     同一批边。比较用的是 `all_edges_from` —— 分区之后只看标准区等于没测模糊区，
+    //     而两区各自的到达顺序都是终点升序，所以桶满时两边丢掉的应当是同一批。
+    let mut step = Box::new(Lattice::new());
+    for i in 1..=input.len() {
+        step.extend(&dict, &prefixes, &input[..i], Some(&table));
+    }
+    assert_eq!(
+        all_shape(&step),
+        all_shape(&lat),
+        "接上模糊音之后，增量构建与全量重建的边（含模糊区）必须逐条相同"
+    );
+
     drop(dict);
     std::fs::remove_file(&path).expect("临时词库可删");
 }

@@ -622,7 +622,9 @@ impl PinyinEngine<'_> {
             );
             sentence = Some(buf.as_str());
         }
-        for edge in self.lattice.edges_from(0) {
+        // 候选池要看到**两格预算**的出边：模糊边只在搜索路径里出现的话，
+        // 用户能整句选中它、却翻不到它，"逐条可点"就破了。
+        for edge in self.lattice.all_edges_from(0) {
             let Some(entry) = dict.entry_in_block(edge.base, edge.index) else {
                 continue;
             };
