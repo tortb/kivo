@@ -17,7 +17,13 @@
 use cosmic_text::{
     Attrs, Buffer, Color as CColor, Family, FontSystem, Metrics, Shaping, SwashCache,
 };
-use tiny_skia::{Color, ColorU8, Paint, Pixmap, PremultipliedColorU8, Rect, Transform};
+use tiny_skia::{
+    Color, ColorU8, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Rect,
+    Transform,
+};
+
+use crate::theme::Style;
+use crate::LayoutRequest;
 
 /// 参考图实测的 preedit 胶囊高度（`docs/phase-6.md` §3）。
 pub const PREEDIT_H: u32 = 70;
@@ -137,9 +143,6 @@ pub fn draw_text(
 }
 
 /// R1 的成品：一个底色胶囊 + 一个「你」字；返回 PNG 字节与落下的字形像素数。
-///
-/// 圆角**故意还没做**：`Radii`/`RoundedRect` 的导出路径本轮没核到（`docs/phase-7.md` §2），
-/// spike 用直角矩形顶上 —— 它只回答"字形像素进没进缓冲"这一个问题。
 #[must_use = "spike 产物需要被检查"]
 pub fn spike_png() -> (Vec<u8>, u32) {
     let mut pix = Pixmap::new(SPIKE_W, PREEDIT_H).expect("spike 尺寸必然合法");
@@ -161,9 +164,140 @@ pub fn spike_png() -> (Vec<u8>, u32) {
     (pix.encode_png().expect("PNG 编码不该失败"), painted)
 }
 
+/// 全圆角胶囊路径。
+///
+/// tiny-skia 0.12 的 `PathBuilder` **没有**圆角矩形原语（`push_rect`/`push_oval`/
+/// `push_circle`/`push_path` 就是全部，本轮按源码核过），所以"中间矩形 + 两端整圆"合成；
+/// `FillRule::Winding` 下三个重叠子路径取并集，正好是参考图那种 radius = 高/2 的胶囊。
+#[must_use = "路径要拿去绘制"]
+pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
+    let r = h / 2.0;
+    let mut pb = PathBuilder::new();
+    pb.push_rect(Rect::from_xywh(x + r, y, (w - h).max(0.0), h)?);
+    pb.push_circle(x + r, y + r, r);
+    pb.push_circle(x + w - r, y + r, r);
+    pb.finish()
+}
+
+/// 用主题色填一块区域（路径为空/越界就不画，绝不 panic）。
+fn fill(pix: &mut Pixmap, path: Option<Path>, color: ColorU8) {
+    let Some(path) = path else { return };
+    let mut paint = Paint::default();
+    paint.set_color(Color::from_rgba8(
+        color.red(),
+        color.green(),
+        color.blue(),
+        color.alpha(),
+    ));
+    pix.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
+}
+
+/// 画一屏：preedit 胶囊 + 候选条（高亮块、序号、词、拼音注释、翻页指示）。
+///
+/// 坐标全部来自 [`crate::theme::Geometry`]（§3 的实测值），这里不出现任何魔数。
+pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style, pix: &mut Pixmap) {
+    let s = f32::from(style.scale.max(1) as u8);
+    let geo = style.geometry;
+    let (w, _h) = (pix.width(), pix.height());
+    let wf = w as f32;
+    let colors = style.colors;
+
+    let preedit_h = geo.preedit_h as f32 * s;
+    fill(pix, capsule(0.0, 0.0, wf, preedit_h), colors.preedit_bg);
+    draw_text(
+        ctx,
+        pix,
+        req.preedit,
+        geo.pad_left as f32 * s,
+        (preedit_h - style.preedit_px as f32 * 1.4) / 2.0,
+        style.preedit_px as f32,
+        colors.text,
+    );
+
+    let cand_y = preedit_h + geo.gap as f32 * s;
+    let cand_h = geo.candidate_h as f32 * s;
+    fill(pix, capsule(0.0, cand_y, wf, cand_h), colors.candidate_bg);
+
+    let items = usize::from(req.page.len).min(geo.items_per_row as usize);
+    for i in 0..items {
+        let x = (geo.pad_left + geo.item_pitch * i as u32) as f32 * s;
+        if u32::try_from(i).unwrap_or(u32::MAX) == req.selected {
+            fill(
+                pix,
+                capsule(x, cand_y, geo.highlight_w as f32 * s, cand_h),
+                colors.highlight,
+            );
+        }
+        let top = cand_y + (cand_h - style.item_px as f32 * 1.4) / 2.0;
+        // 序号弱化、词更亮：两次排版，序号占一个固定槽位（≈字号的 0.9 倍宽）。
+        let number = format!("{}", i + 1);
+        let slot = style.item_px as f32 * 0.9;
+        draw_text(
+            ctx,
+            pix,
+            &number,
+            x + 4.0 * s,
+            top,
+            style.item_px as f32,
+            colors.text_dim,
+        );
+        let text = req.page.items[i].text.as_str();
+        draw_text(
+            ctx,
+            pix,
+            text,
+            x + 4.0 * s + slot,
+            top,
+            style.item_px as f32,
+            colors.text,
+        );
+        if req.show_comment {
+            let comment = req.page.items[i].comment.as_str();
+            if !comment.is_empty() {
+                draw_text(
+                    ctx,
+                    pix,
+                    comment,
+                    x + 4.0 * s + slot,
+                    cand_y + 1.0,
+                    (style.item_px / 2).max(8) as f32,
+                    colors.text_dim,
+                );
+            }
+        }
+    }
+
+    // 翻页指示画在右端：`<` 只有上一页时出现，`>` 同理（参考图暗色那张就只有 `>`）。
+    let arrow_x = wf - (geo.pad_left as f32 + style.item_px as f32 * 0.6) * s;
+    let arrow_top = cand_y + (cand_h - style.item_px as f32 * 1.4) / 2.0;
+    if req.page.has_prev {
+        draw_text(
+            ctx,
+            pix,
+            "<",
+            arrow_x,
+            arrow_top,
+            style.item_px as f32,
+            colors.text_dim,
+        );
+    }
+    if req.page.has_next {
+        draw_text(
+            ctx,
+            pix,
+            ">",
+            arrow_x,
+            arrow_top,
+            style.item_px as f32,
+            colors.text_dim,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ime_core::{Candidate, CandidateKind};
 
     /// R1 的判据就一条：**排出来的字形像素进了缓冲**，且 PNG 编得出来。
     ///
@@ -186,6 +320,115 @@ mod tests {
         let path = format!("{dir}/r1-preedit.png");
         std::fs::write(&path, &png).expect("存档要写得出去");
         println!("截图存档：{path}（字形像素 {painted}）");
+    }
+
+    /// 造一页候选：8 条，带拼音注释，有下一页。
+    fn page8() -> ime_core::CandidatePage {
+        let mut page = ime_core::CandidatePage::EMPTY;
+        for (text, comment) in [
+            ("你好", "nihao"),
+            ("拟好", "nihao"),
+            ("逆号", "nihao"),
+            ("年高", "nian"),
+            ("泥蒿", "nihao"),
+            ("你号", "ni"),
+            ("尼好", "ni"),
+            ("拟号", "ni"),
+        ] {
+            assert!(page.push(Candidate::new(text, comment, CandidateKind::Phrase)));
+        }
+        page.has_next = true;
+        page.total_candidates = 12;
+        page
+    }
+
+    fn pixel(pix: &Pixmap, x: u32, y: u32) -> PremultipliedColorU8 {
+        #[allow(clippy::cast_possible_truncation)]
+        let idx = (y as usize) * (pix.width() as usize) + (x as usize);
+        pix.pixels()[idx]
+    }
+
+    /// R2 的判据：**几何落位**与**高亮位置**必须等于 §3 的实测值。
+    ///
+    /// 取样点都刻意选在"胶囊端帽的内侧、文字够不到"的位置，避免被抗锯齿与字形干扰。
+    #[test]
+    fn popup_lands_the_measured_geometry_and_highlight() {
+        let style = Style::DARK;
+        let req = LayoutRequest {
+            page: page8(),
+            preedit: "nihao",
+            selected: 0,
+            show_comment: true,
+        };
+        let (w, h) = style.canvas(8);
+        assert_eq!((w, h), (546, 82), "画布尺寸就是 §3 的实测值");
+        let mut pix = Pixmap::new(w, h).expect("画布建得出来");
+        pix.fill(Color::from_rgba8(0, 0, 0, 255));
+        render_popup(&mut RenderCtx::new(), &req, &style, &mut pix);
+
+        let geo = style.geometry;
+        let preedit_mid = geo.preedit_h / 2;
+        assert_eq!(
+            pixel(&pix, 2, preedit_mid),
+            style.colors.preedit_bg.premultiply(),
+            "preedit 端帽内侧必须是它的底色"
+        );
+        let cand_y = geo.preedit_h + geo.gap;
+        let cand_mid = cand_y + geo.candidate_h / 2;
+        assert_eq!(
+            pixel(&pix, 2, cand_mid),
+            style.colors.candidate_bg.premultiply(),
+            "候选条端帽内侧必须是候选底色"
+        );
+        assert_eq!(
+            pixel(&pix, geo.pad_left + geo.highlight_w - 2, cand_mid),
+            style.colors.highlight.premultiply(),
+            "selected=0 ⇒ 高亮块必须落在第一个条目槽位上"
+        );
+        // 端帽之外（两条之间的缝）不该被任何胶囊盖住。
+        assert_eq!(
+            pixel(&pix, w / 2, cand_y - geo.gap / 2),
+            PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap(),
+            "两条之间必须是透过去的背景"
+        );
+
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/render-spike");
+        std::fs::create_dir_all(dir).expect("存档目录要建得出来");
+        let path = format!("{dir}/r2-popup.png");
+        std::fs::write(&path, pix.encode_png().expect("PNG 编码")).expect("存档写得出去");
+        println!("截图存档：{path}");
+    }
+
+    /// 缩放倍率要真的乘进去（分数缩放那一版的入口；这里先钉整数倍）。
+    #[test]
+    fn scale_multiplies_the_canvas() {
+        let mut style = Style::DARK;
+        assert_eq!(style.canvas(8), (546, 82));
+        style.scale = 2;
+        assert_eq!(style.canvas(8), (1092, 164));
+    }
+
+    /// 圆角这条：0.12 没有圆角矩形原语，胶囊靠"矩形 + 两端整圆"合成。
+    /// 断言端帽内侧有色、而端帽外侧（同一行的 x=0）没有 —— 这就是"是圆的"的证据。
+    #[test]
+    fn capsule_is_round_because_the_corner_is_outside() {
+        let mut pix = Pixmap::new(60, 30).expect("画布");
+        pix.fill(Color::from_rgba8(0, 0, 0, 255));
+        fill(
+            &mut pix,
+            capsule(0.0, 0.0, 60.0, 30.0),
+            ColorU8::from_rgba(255, 0, 0, 255),
+        );
+        assert_eq!(
+            pixel(&pix, 15, 15),
+            ColorU8::from_rgba(255, 0, 0, 255).premultiply(),
+            "中心该被盖上"
+        );
+        assert_eq!(
+            pixel(&pix, 0, 0),
+            PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap(),
+            "左上角是圆的 ⇒ 角上不该有色"
+        );
     }
 
     /// 混色也得单独证：alpha=0 不许动目标，alpha=255 该整个盖掉，半覆盖落在中间。

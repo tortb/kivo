@@ -222,3 +222,48 @@ cosmic-text 排「你」→ 每像素混进预乘缓冲 → `encode_png`。存�
 - 性能：现在是**每像素一次闭包 + 一次 `pixels_mut()` 取用**，R2 要改成每字形一次
   `SwashCache::get_image` + 批量写，否则 §5 的 P99 < 3ms 大概率守不住 —— 这条要在 R3 的
   基准里见真章，别现在就说"够用"。
+
+## 9. R2 落地记录（2026-10-17 晚，横排候选窗画出来了）
+
+`crates/ime-ui/src/theme.rs`（新增）+ `render.rs`（`capsule`/`fill`/`render_popup`）+
+`LayoutRequest` 扩成 `{page, preedit, selected, show_comment}`。存档图：
+**`docs/render-spike/r2-popup.png`** —— 暗色胶囊 preedit「nihao」+ 候选条 8 项
+（序号弱化、第 1 项蓝色高亮块、词上方拼音注释、右端 `>` 翻页箭头），
+`cargo test -p ime-ui` **9 passed**，其中三条是判据本身：
+
+| 用例 | 钉住什么 |
+|---|---|
+| `geometry_matches_the_measured_reference_png` | §3 的实测数（35/37/10/9/66/8）逐项对得上，改一个数就红 |
+| `popup_lands_the_measured_geometry_and_highlight` | 画布 = 546×82；preedit 端帽内侧 = `#252D42`、候选端帽内侧 = `#1B2231`、`selected=0` 时高亮块落在**第一个槽位**（取样点都选在文字够不到的端帽内侧，避开抗锯齿）；两条之间的缝必须还是背景 |
+| `capsule_is_round_because_the_corner_is_outside` | 中心有色、**左上角没色** —— 这就是"是圆的"的证据 |
+
+### 9.1 圆角这条的真实做法（§2 的待办已解决）
+
+tiny-skia 0.12 的 `PathBuilder` **没有**圆角矩形原语：`push_rect`/`push_oval`/`push_circle`/
+`push_path` 就是全部（本轮按 `tiny-skia-path-0.12.0/src/path_builder.rs` 核过），
+`Radii`/`RoundedRect` 在这个版本里根本不存在 —— 上一版那两个 unresolved 就是这个原因。
+⇒ 胶囊 = **中间矩形 + 两端整圆**合成，`FillRule::Winding` 下重叠子路径取并集，
+正好是参考图"radius = 高/2"的形状。
+
+### 9.2 又问出来/查出来的四条
+
+| 事实 | 出处 |
+|---|---|
+| `PixmapMut::fill_path(path, &Paint, FillRule, Transform, Option<&Mask>)`；`fill_rect` 是 `(rect, &Paint, Transform, Option<&Mask>)`，**没有** `FillRule` | `tiny-skia-0.12.0/src/painter.rs:185-200` |
+| `premultiply_u8` 虽是 `pub fn` 但**没从 crate 根导出** ⇒ 换算走 `ColorU8::premultiply()` | `tiny-skia-0.12.0/src/lib.rs:59-70` |
+| `ColorU8` **不实现 `Eq`**（只有 `PartialEq`）⇒ `Colors` 不能 derive `Eq` | 编译器 |
+| 加载随包字体**不需要新增 fontdb 依赖**：`FontSystem::db_mut()` 返回的就是 `&mut fontdb::Database`，方法可以直接调；另有 `FontSystem::new_with_fonts(impl IntoIterator<Item = fontdb::Source>)` | `cosmic-text-0.17.2/src/font/system.rs:186/281` |
+
+### 9.3 这张图现在还不对的地方（我自己看着说的，不等你挑）
+
+1. **拼音注释压在词上**、第 8 项的注释被右端挤掉 —— 注释的垂直槽位与"词宽 - 注释宽"的
+   截断策略都没做（Spec 任务 5 明写了"长候选截断策略"）。
+2. **拉丁还是 Noto 的字形**：JetBrains Mono 已入库（`assets/fonts/`）但还没接进
+   `Family::Name("JetBrains Mono")`，因为要先 `db_mut().load_font_dir(...)`；这是 R3 第一件事。
+3. **序号槽位是估的**（`0.9 × 字号`），不是量的 —— 参考图的序号间距可以再去测，别拿估算冒充实测。
+4. **没有阴影、没有右端的"中 ⌄"语言按钮/键盘/齿轮图标**（§3 布局要素里都列着）。
+   阴影是 Spec 任务 4 明列的字段，目前 `Style` 里没有它 ⇒ 记为未做。
+5. **高亮项是调用方给的**：`ime-core` 里查不到任何 `selected`/高亮态，`Key::Arrow` 也没有分支
+   （`input.rs` 那句"阶段 3 起用于高亮候选"与实现不符）。方向键选字归引擎还是归渲染层 = **D28**，
+   没定之前 `LayoutRequest.selected` 只能由调用方填。
+
