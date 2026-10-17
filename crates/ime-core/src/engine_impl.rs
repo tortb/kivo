@@ -275,6 +275,16 @@ impl<'a> PinyinEngine<'a> {
         self.fuzzy
     }
 
+    /// 装上简拼跨度（阶段 4 任务 4 的装配点，决策 D24 = attach 门控）。
+    ///
+    /// 与模糊音不同，这里只给**开关**不给表：简拼的表就是词库自带的 `INITIALS_REFS` 段，
+    /// 构造期不需要算任何东西。关着的时候格子一个简拼查表都不发，所以
+    /// "关掉模糊音 + 关掉简拼 ⇒ 逐比特等于阶段 3"这条已签字红线的口径不变。
+    /// 必须在按第一个键之前调用（见 [`crate::lattice::Lattice::set_initials`]）。
+    pub fn attach_initials(&mut self, on: bool) {
+        self.lattice.set_initials(on);
+    }
+
     /// 是否中文模式（前端状态指示灯）。
     #[must_use = "查询结果需要被使用"]
     pub fn chinese_mode(&self) -> bool {
@@ -625,7 +635,7 @@ impl PinyinEngine<'_> {
         // 候选池要看到**两格预算**的出边：模糊边只在搜索路径里出现的话，
         // 用户能整句选中它、却翻不到它，"逐条可点"就破了。
         for edge in self.lattice.all_edges_from(0) {
-            let Some(entry) = dict.entry_in_block(edge.base, edge.index) else {
+            let Some(entry) = crate::lattice::entry_of(dict, edge.base, edge.index) else {
                 continue;
             };
             let end = usize::from(edge.to).min(n);

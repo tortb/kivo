@@ -143,7 +143,7 @@ impl BestPath {
     pub fn text_into(&self, dict: &Dict, buf: &mut InlineStr<MAX_CANDIDATE_BYTES>) -> bool {
         buf.clear();
         for step in self.steps() {
-            let Some(entry) = dict.entry_in_block(step.base, step.index) else {
+            let Some(entry) = crate::lattice::entry_of(dict, step.base, step.index) else {
                 return false;
             };
             if !buf.try_push_str(entry.text) {

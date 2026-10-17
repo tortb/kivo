@@ -51,6 +51,9 @@ fn main() {
     };
     let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
     let mut engine = PinyinEngine::new(&dict, &prefixes);
+    // 简拼打开（决策 D24：能力开关在装配点，默认装配开着）。
+    // 这是产品路径的默认值出处：`wd` → 我的、`wo'sd` → 我的，靠的都是这一行。
+    engine.attach_initials(true);
     println!(
         "词库 {path}：{} 条词条 / {} 个拼音键",
         dict.header().entry_count,

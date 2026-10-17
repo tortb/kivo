@@ -41,7 +41,7 @@
 //! 构造后不再增长，所以 `Lattice` 应当放在堆上（`Box::new(Lattice::new())`）。
 //! 按键路径上 `extend` 不做任何堆分配。
 
-use crate::dict::Dict;
+use crate::dict::{Dict, Entry};
 use crate::fuzzy::{FuzzyTable, Variants};
 use crate::output::MAX_PREEDIT_BYTES;
 use crate::prefix::KeyPrefixes;
@@ -88,7 +88,8 @@ pub const MAX_FUZZY_STATES_PER_POS: usize = 8;
 /// 在开模糊音后**整条边从格子里消失**（`dropped_edges` 0→2/5/7，起点 0 的边 30/31→64 满），
 /// 于是标准拼音首选正确率掉 7–14pp，且加大惩罚分只能收窄一点点（[0,4] 全区间都救不回来）。
 pub const MAX_EDGES_PER_POS: usize = 64;
-/// 同一起点给模糊变体的专用出边预算（与上面那 64 个**分开**，互不挤占）。
+/// 同一起点给**非标准路径**的专用出边预算（与上面那 64 个**分开**，互不挤占）：
+/// 模糊变体（[`FuzzyTable`]）与简拼跨度（[`Dict::initials_refs`]，决策 D24）都进这一格。
 ///
 /// 为什么是 32：一个起点最多有 `MAX_SYLLABLE_BYTES=7` 个跨度，每个跨度取
 /// [`MAX_EDGES_PER_SPAN`]=8 条词条，理论 56；但一个跨度的变体至多 [`crate::fuzzy::MAX_VARIANTS`]
@@ -101,6 +102,17 @@ pub const MAX_EDGES_PER_POS: usize = 64;
 pub const MAX_FUZZY_EDGES_PER_POS: usize = 32;
 /// 一个拼音键只取权重最高的前这么多条词条进格（块本身已按权重降序）。
 pub const MAX_EDGES_PER_SPAN: usize = 8;
+/// 简拼键的最长字母数，与 [`Dict::initials_refs`] 那侧的 8 字节上界一致。
+pub const MAX_INITIALS_KEY_BYTES: usize = 8;
+/// 简拼惩罚：**每个字母** 1.5（自然对数域）。
+///
+/// 按字母数而不是按跨度收一笔固定的，是因为简拼每多一个字母就多背一个"这个字母其实是
+/// 别的音节开头"的歧义：`wd` 两个字母对应一个 2 音节词，而 `women` 五个字母能撞进一整页
+/// 同首字母的词。每字母 1.5 让短简拼有机会赢过拆分路径、长简拼几乎不可能压过全拼。
+///
+/// **这是先验，不是标定值**：标定要的是"简拼打开时标准侧 223 条掉幅 ≤1pp"的那条扫描，
+/// 本轮只跑了开关对照（见 `docs/phase-4.md` §10），没扫这个系数。
+pub const INITIALS_PENALTY_PER_LETTER: Cost = 1.5;
 /// 见模块头：`MAX_SYLLABLE_BYTES × (两个预算的状态数 + 1)` 的 ceil
 /// = `7 × (16 + 8 + 1)` = 175。
 pub const MAX_MARKS_PER_POS: usize = 192;
@@ -126,6 +138,37 @@ pub struct Edge {
     /// 它记在边上而不是只在状态里，是因为搜索层读的是边：`Score::edge_cost` 直接把它
     /// 加进代价，"标准路径 > 模糊路径 > 容错路径"这个 Spec 排序原则就有了数值出处。
     pub penalty: Cost,
+}
+
+impl Edge {
+    /// 简拼边的 `index` 哨兵：块内序号的实际上界是 [`MAX_EDGES_PER_SPAN`]（8），
+    /// `u8::MAX` 永远不可能是合法序号，所以拿它标记"这条边的 `base` 是**词条绝对偏移**，
+    /// 不是块起点"。
+    ///
+    /// 为什么用哨兵而不给 `Edge` 加一个 `kind` 字段：加那个 `u8` 会让行的填充从 16 字节
+    /// 涨到 20 字节，整张格子从约 484 KB 涨到约 600 KB，而这件事一个取值就能说完。
+    /// 代价是**所有**按 `(base, index)` 取词条的地方都必须走 [`entry_of`]，
+    /// 不能再直接调 `Dict::entry_in_block` —— 搜索层与候选生成层各一处，编译期就会提醒。
+    pub const INITIALS_INDEX: u8 = u8::MAX;
+
+    /// 这条边是不是简拼边。
+    #[must_use = "判定结果需要被使用"]
+    pub fn is_initials(&self) -> bool {
+        self.index == Self::INITIALS_INDEX
+    }
+}
+
+/// 按边记的坐标取回词条：标准/模糊边走块寻址，简拼边走绝对偏移。
+///
+/// 单独一个函数而不是两处各写一遍 `if`：这两条寻址规则一旦分头维护，
+/// 漏掉那处就会把简拼的偏移当块起点去解析 `u16` 条数头，得到一个**看起来像词**的错条目。
+#[must_use = "查询结果需要被使用"]
+pub fn entry_of(dict: &Dict, base: u32, index: u8) -> Option<Entry<'_>> {
+    if index == Edge::INITIALS_INDEX {
+        dict.entry_at(usize::try_from(base).ok()?)
+    } else {
+        dict.entry_in_block(base, index)
+    }
 }
 
 /// 一个"还可能继续变长"的音节前缀。
@@ -233,6 +276,9 @@ pub struct Lattice {
     fuzzy_state_count: [u8; COLUMNS],
     marks: [[Mark; MAX_MARKS_PER_POS]; COLUMNS],
     mark_count: [u8; COLUMNS],
+    /// 简拼跨度开关（决策 D24 = attach 门控）：关 ⇒ 一个简拼查表都不发，
+    /// 格子与阶段 3 逐比特一致；开 ⇒ 简拼边只进**模糊区**，标准区那 64 槽一个都不让。
+    initials: bool,
     dirty: bool,
     tail: usize,
 }
@@ -264,6 +310,7 @@ impl Lattice {
             fuzzy_state_count: [0; COLUMNS],
             marks: [[NO_MARK; MAX_MARKS_PER_POS]; COLUMNS],
             mark_count: [0; COLUMNS],
+            initials: false,
             dirty: false,
             tail: 0,
         }
@@ -273,6 +320,19 @@ impl Lattice {
     #[must_use = "查询结果需要被使用"]
     pub fn tail(&self) -> usize {
         self.tail
+    }
+
+    /// 打开或关掉简拼跨度（决策 D24）。
+    ///
+    /// 只能在上屏任何按键之前调：改了要整体重建才对，所以引擎侧的用法是"装配时设一次"。
+    /// 这里刻意不做 `dirty = true`，因为那会让"开关一翻就悄悄重算整串"变成按键路径上的
+    /// 隐性开销 —— 调用方必须自己保证是在空串上设置。
+    pub fn set_initials(&mut self, on: bool) {
+        debug_assert_eq!(
+            self.tail, 0,
+            "简拼开关只能在空格子上翻动，否则已建好的列里没有简拼边"
+        );
+        self.initials = on;
     }
 
     /// 从位置 `from` 出发的**标准拼音**边；`from` 越界返回空切片。
@@ -428,6 +488,20 @@ impl Lattice {
                         },
                         &mut stats,
                     );
+                }
+            }
+            // 简拼跨度（决策 D24 = attach 门控）：把 `[p..end)` 这段**字母**当首字母序列查引用区。
+            // 这条路必须开在格子里，而不是在候选层补几条候选：`wd` 一个合法音节都切不出来，
+            // 没有边就没有路径；而 `wo'd` 里 `wo` 之后的那半截要能接在同一条路径上才出得来「我的」。
+            // 放在音节循环**之后**、两区各自纯追加 ⇒ 增量与重建的到达顺序仍然都是终点升序。
+            if self.initials {
+                for back in 1..=MAX_INITIALS_KEY_BYTES.min(end) {
+                    let p = end - back;
+                    let key = &buf[p..end];
+                    if !key.iter().all(u8::is_ascii_lowercase) {
+                        continue;
+                    }
+                    self.expand_initials(&ctx, key, p as u8, end, &mut stats);
                 }
             }
         }
@@ -620,6 +694,66 @@ impl Lattice {
             },
             stats,
         );
+    }
+
+    /// 简拼跨度产边：把 `[start..end)` 这几个字母当**首字母序列**去查引用区。
+    ///
+    /// 三条口径放在一起，是因为它们各自都关系到"别把已签字的东西赔进去"：
+    /// ① 只进**模糊区**（行内下标从 `MAX_EDGES_PER_POS` 起），标准那 64 槽一个不让 ——
+    /// 这就是 D21=B 学到的：新能力挤旧预算的账，最后都会变成标准首选掉幅。
+    /// ② **不 push 状态**：简拼词的键就是这几个字母本身，后面再接音节不会长成一个新的简拼键，
+    /// 所以 D20=B 那份 16 槽标准状态预算也一个不让。
+    /// ③ 惩罚按字母数收（[`INITIALS_PENALTY_PER_LETTER`]）⇒ 恒 > 0，于是"标准路径 > 简拼路径"
+    /// 由 `Score::edge_cost` 直接兑现，不需要搜索层再特判。
+    fn expand_initials(
+        &mut self,
+        ctx: &Ctxt<'_>,
+        key: &[u8],
+        start: u8,
+        end: usize,
+        stats: &mut ExtendStats,
+    ) {
+        let Some(body) = ctx.dict.initials_refs(key) else {
+            return;
+        };
+        stats.lookups += 1;
+        let penalty = INITIALS_PENALTY_PER_LETTER * key.len() as Cost;
+        let count = usize::from(u16::from_le_bytes([body[0], body[1]])).min(MAX_EDGES_PER_SPAN);
+        let mut pushed = 0u8;
+        for i in 0..count {
+            let at = 2 + i * 4;
+            // 引用块尾部被截断时宁可少给候选，也不猜一个偏移去读词条区。
+            let Some(raw) = body.get(at..at + 4) else {
+                break;
+            };
+            let base = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            let offset = match usize::try_from(base) {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            let Some(entry) = ctx.dict.entry_at(offset) else {
+                continue;
+            };
+            let col = &mut self.fuzzy_edge_count[usize::from(start)];
+            if usize::from(*col) >= MAX_FUZZY_EDGES_PER_POS {
+                stats.dropped_edges += 1;
+                break;
+            }
+            self.edges[usize::from(start)][MAX_EDGES_PER_POS + usize::from(*col)] = Edge {
+                to: end as u8,
+                base,
+                index: Edge::INITIALS_INDEX,
+                weight: entry.weight,
+                syllables: entry.syllable_count() as u8,
+                penalty,
+            };
+            *col += 1;
+            pushed += 1;
+        }
+        if pushed > 0 {
+            // 记到模糊那一格（第三个参数 = 标准区追加数，这里恒为 0）。
+            self.mark(end, start, 0, pushed);
+        }
     }
 
     /// 状态落格：惩罚为 0 进标准预算，否则进模糊专用预算。两格互不挤占（决策 D20 = B）。

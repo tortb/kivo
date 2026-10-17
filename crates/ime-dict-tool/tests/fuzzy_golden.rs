@@ -15,8 +15,11 @@
 //! 于是"我是不是把某个词的正确拼音记错了""词库里到底有没有这个词"这两类错误会在跑测试时
 //! 当场失败，而不是变成一个假的高分 —— 这是阶段 3 §8.6 那 6 条自写错拼音换来的教训。
 //!
-//! `打错的` 这一列只要求"打得出来"（能切成合法音节序列、引擎给出候选），
-//! 不要求今天就能出正确答案：那正是阶段 4 要买的能力。
+//! `打错的` 这一列**不保证今天切得出来**：`ime-cli` 实测 `shneghuo`、`zhogn`、`wd`、`nh`
+//! 都是零候选（换位与简拼串切不出合法音节，格子在位置 0 就没有边）。原先这里写的是
+//! "只要求打得出来（能切成合法音节序列、引擎给出候选）"，那句话没有任何测量撑着，
+//! 而用例只校验「标准拼音 + 期望词在词库里」，从来不看打错那一列 —— 见 `docs/phase-4.md` §9.1。
+//! 打错的串出不出得来，由本文件的命中数用例现量。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -184,8 +187,23 @@ fn pool(
     pinyin: &str,
     fuzzy: Option<&FuzzyTable>,
 ) -> Vec<String> {
+    pool_arm(dict, prefixes, pinyin, fuzzy, false)
+}
+
+/// 真正打字的两条装配：`fuzzy` 是模糊音表，`initials` 是简拼开关（决策 D24）。
+///
+/// 两个都关掉走的就是阶段 3 那条路 —— 红线对比必须在同一个函数里翻开关，
+/// 否则"两套口径"会让差异没法归因。
+fn pool_arm(
+    dict: &Dict,
+    prefixes: &KeyPrefixes,
+    pinyin: &str,
+    fuzzy: Option<&FuzzyTable>,
+    initials: bool,
+) -> Vec<String> {
     let mut engine = PinyinEngine::new(dict, prefixes);
     engine.attach_fuzzy(fuzzy);
+    engine.attach_initials(initials);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(letter(c));
@@ -316,6 +334,17 @@ fn hit_first(
     fuzzy: Option<&FuzzyTable>,
     groups: &[char],
 ) -> (usize, usize, Vec<String>) {
+    hit_first_arm(dict, prefixes, fuzzy, false, groups)
+}
+
+/// 同上，`initials` 翻简拼开关（决策 D24）。
+fn hit_first_arm(
+    dict: &Dict,
+    prefixes: &KeyPrefixes,
+    fuzzy: Option<&FuzzyTable>,
+    initials: bool,
+    groups: &[char],
+) -> (usize, usize, Vec<String>) {
     let mut hit = 0usize;
     let mut total = 0usize;
     let mut misses = Vec::new();
@@ -324,7 +353,7 @@ fn hit_first(
             continue;
         }
         total += 1;
-        let first = pool(dict, prefixes, typed, fuzzy)
+        let first = pool_arm(dict, prefixes, typed, fuzzy, initials)
             .first()
             .cloned()
             .unwrap_or_default();
@@ -337,6 +366,34 @@ fn hit_first(
         }
     }
     (hit, total, misses)
+}
+
+/// 简拼接线（§4 第 5 项）在 `a` 组 18 条上的成绩，以及**关掉简拼**的对照。
+///
+/// 接线前这 18 条一条都出不来：`wd`、`nh` 这类输入切不出任何合法音节，
+/// 格子在位置 0 就没有边，所以整池是空的（`ime-cli` 实测打印"没有候选"）。
+/// 本用例断言的是**通路存在且严格优于关掉**，不是 Spec 的 ≥80% 线 ——
+/// 那条线要等容错（`g`/`k` 两组共 22 条）也落地才谈得上，见 `docs/phase-4.md` §11。
+#[test]
+fn initials_open_rescues_the_abbreviation_group() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过简拼度量");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+    let groups = ['a'];
+
+    let (hit_off, total, _) = hit_first(&dict, &prefixes, None, &groups);
+    let (hit_on, _, misses) = hit_first_arm(&dict, &prefixes, None, true, &groups);
+    println!("简拼 `a` 组（{total} 条，模糊音关）：关 {hit_off}/{total} → 开 {hit_on}/{total}");
+    for m in &misses {
+        println!("  ✗ {m}");
+    }
+    assert!(
+        hit_on > hit_off,
+        "简拼打开后 `a` 组没有严格优于关掉（{hit_off} → {hit_on}）：通路没接上"
+    );
 }
 
 /// 模糊音子集的首选正确率：报数、比基线，并把 Spec 的 80% 线原样钉在这里。

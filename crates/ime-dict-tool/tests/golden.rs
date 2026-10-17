@@ -441,12 +441,83 @@ fn top1_with(
     boundary: Cost,
     bigram: Option<&Bigram>,
 ) -> String {
-    top1_arm(dict, prefixes, pinyin, boundary, bigram, None)
+    top1_arm(dict, prefixes, pinyin, boundary, bigram, None, false)
 }
 
-/// 真正干活的那条路：两个可选装配（bigram / 模糊音）都能挂上去。
+/// 简拼打开的那一路（决策 D24 的第 ② 条口径要用它量标准侧掉幅）。
+fn top1_initials(
+    dict: &Dict,
+    prefixes: &KeyPrefixes,
+    fuzzy: Option<&FuzzyTable>,
+    pinyin: &str,
+) -> String {
+    top1_arm(
+        dict,
+        prefixes,
+        pinyin,
+        DEFAULT_BOUNDARY_COST,
+        None,
+        fuzzy,
+        true,
+    )
+}
+
+/// 决策 D24 的第 ② 条口径：**简拼打开时标准侧掉幅 ≤1pp**。
 ///
-/// 两个参数都传 `None` 时，走的就是阶段 3 已验收的那条路径，一行都不多 ——
+/// 为什么单独一条：简拼与模糊音是两个独立开关，Spec 那句"关闭模糊音必须与阶段 3 完全一致"
+/// 约束的是模糊音。简拼往格里加边，所以它自己那份代价得单独量，而且要按最坏装配量：
+/// 既测"只开简拼"，也测"简拼 + 默认两组模糊音"。基线始终是同一个（阶段 3 那条路）。
+#[test]
+fn initials_on_stays_inside_the_standard_regression_line() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过简拼标准侧对照");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+    let total = GOLDEN.len();
+    let table = FuzzyTable::new(&fuzzy_two_groups(ime_core::fuzzy::DEFAULT_PENALTY));
+    let base = GOLDEN
+        .iter()
+        .filter(|&&(pinyin, expect)| {
+            top1(&dict, &prefixes, pinyin, DEFAULT_BOUNDARY_COST) == expect
+        })
+        .count();
+    println!("简拼标准侧对照（黄金集 {total} 条，基线 {base}/{total}）：");
+
+    for (label, fuzzy) in [
+        ("简拼开·模糊音关", None),
+        ("简拼开·默认两组模糊音", Some(&table)),
+    ] {
+        let mut hits = 0usize;
+        let mut broken: Vec<(&str, &str)> = Vec::new();
+        for &(pinyin, expect) in GOLDEN {
+            if top1(&dict, &prefixes, pinyin, DEFAULT_BOUNDARY_COST) == expect {
+                if top1_initials(&dict, &prefixes, fuzzy, pinyin) == expect {
+                    hits += 1;
+                } else {
+                    broken.push((pinyin, expect));
+                }
+            }
+        }
+        let drop_pp = (base - hits) as f64 * 100.0 / total as f64;
+        println!(
+            "  {label:<22} → {hits}/{total} = {:.1}%，掉幅 {drop_pp:.1}pp",
+            100.0 * hits as f64 / total as f64
+        );
+        for (pinyin, expect) in broken.iter().take(12) {
+            println!("    ✂ {pinyin} 期望「{expect}」被简拼路径顶掉");
+        }
+        assert!(
+            drop_pp <= 1.0,
+            "简拼打开使标准拼音首选正确率掉了 {drop_pp:.1}pp（{base} → {hits}），超过 Spec 的 1pp 红线"
+        );
+    }
+}
+
+/// 真正干活的那条路：两个可选装配（bigram / 模糊音）都能挂上去，简拼是一个开关。
+///
+/// 两个参数都传 `None`、简拼传 `false` 时，走的就是阶段 3 已验收的那条路径，一行都不多 ——
 /// 标量扫描要的比较必须是"同一条路只多挂一个东西"，否则数字没法归因。
 fn top1_arm(
     dict: &Dict,
@@ -455,6 +526,7 @@ fn top1_arm(
     boundary: Cost,
     bigram: Option<&Bigram>,
     fuzzy: Option<&FuzzyTable>,
+    initials: bool,
 ) -> String {
     let cfg = EngineConfig {
         score: Score {
@@ -466,6 +538,7 @@ fn top1_arm(
     let mut engine = PinyinEngine::with_config(dict, prefixes, cfg);
     engine.attach_bigram(bigram);
     engine.attach_fuzzy(fuzzy);
+    engine.attach_initials(initials);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(KeyEvent::press(Key::from_char(c), Modifiers::NONE, 0));
@@ -740,6 +813,7 @@ fn fuzzy_penalty_scan_on_standard_golden() {
                     DEFAULT_BOUNDARY_COST,
                     None,
                     Some(&table),
+                    false, // 惩罚扫描只动模糊音这一个变量，简拼保持关掉
                 );
                 let ok = now == expect;
                 hits += usize::from(ok);

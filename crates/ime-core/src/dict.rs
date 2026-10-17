@@ -664,6 +664,21 @@ impl Dict {
     /// 简拼索引存的是**偏移引用**而不是词条副本，所以同一词条不会在文件里出现两遍。
     #[must_use = "查询结果需要被使用"]
     pub fn initials_entries(&self, key: &[u8]) -> Option<InitialEntries<'_>> {
+        let body = self.initials_refs(key)?;
+        Some(InitialEntries {
+            dict: self,
+            raw: &body[2..],
+            left: usize::from(u16::from_le_bytes([body[0], body[1]])),
+        })
+    }
+
+    /// 简拼引用块的**原始字节**：`[u16 条数][条数 × u32 词条偏移]`。
+    ///
+    /// 单分出来一个口子，是因为格子的边记的是"到哪儿取词条"而不是词条本身：
+    /// [`Self::initials_entries`] 已经替调用方解析成 [`Entry`] 了，而热路径要把
+    /// 偏移原样存进 `Edge`，读的时候再解析一次。键长上界 8 字节由 fst 那侧定死。
+    #[must_use = "查询结果需要被使用"]
+    pub fn initials_refs(&self, key: &[u8]) -> Option<&[u8]> {
         if self.header.flags & FLAG_HAS_INITIALS == 0 || key.is_empty() || key.len() > 8 {
             return None;
         }
@@ -675,11 +690,7 @@ impl Dict {
         if body.len() < 2 {
             return None;
         }
-        Some(InitialEntries {
-            dict: self,
-            raw: &body[2..],
-            left: usize::from(u16::from_le_bytes([body[0], body[1]])),
-        })
+        Some(body)
     }
 
     /// 某字的**全部读音**词条，同一字内按权重降序（多音字靠这个顺序排候选）。
