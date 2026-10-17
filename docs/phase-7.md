@@ -183,3 +183,42 @@ OFL 只在字体自己声明 RFN 时才限制改名，所以：
 改完必须**重验"增量构建 ≡ 全量重建"那条已签字属性**（每区仍要"纯追加 + 终点列升序到达"
 在两种构建模式下同时成立，这是当初否掉 D21=A 的同一条理由），然后重测 110 条分块与
 全开档延迟。**教训照旧：这类热路径不变量的改动不能整包交给子代理**（上一轮被用户打断过一次）。
+
+## 8. R1 落地记录（2026-10-17 晚，spike 通过）
+
+`crates/ime-ui/src/render.rs` + 两个单测，**跑通了**：`Pixmap::new(260×70)` → 填底色胶囊 →
+cosmic-text 排「你」→ 每像素混进预乘缓冲 → `encode_png`。存档图在
+`docs/render-spike/r1-preedit.png`（测试自己写出来的，路径见 `spike_puts_glyph_pixels_into_the_pixmap`），
+本轮实测落下 **756 个字形像素**、PNG 1262 字节，肉眼看是干净的「你」字。
+
+三道门禁本轮实测：`cargo fmt --all --check` 通过、`cargo clippy --workspace --all-targets
+-- -D warnings` 无告警、`cargo test --workspace` **209 passed / 0 failed**。
+
+### 8.1 这一轮又问出来的 API 事实（§2 里"没核到"的那几条现在是核到的）
+
+| 我以为 | 实际（编译器给的） |
+|---|---|
+| `Buffer::draw(cache, color, f)` | **`draw(&mut FontSystem, &mut SwashCache, Color, f)`** —— 少一个 `font_system` 参数 |
+| `Buffer::set_size(Option<f32>, Option<f32>)` | `set_size(&mut FontSystem, Option<f32>, Option<f32>)`（`:1410` 那个两参版本是 `BorrowedWithFontSystem` 上的，不是 `Buffer` 的） |
+| `PixmapMut::fill_rect(rect, paint, FillRule, clip)` | **`fill_rect(rect, &Paint, Transform, Option<&Mask>)`** —— 没有 `FillRule`，第三参是 `Transform::default()` |
+| `premultiply_u8()` 可以从 crate 根拿 | 它是 `pub fn` 但**没有**从 `tiny_skia` 根导出 ⇒ 换算改用导出了的 `ColorU8::premultiply()` |
+| `tiny_skia::Color` 有 `.r()/.g()/.b()/.a()` | 那些是**私有字段**；公开的是 `red()/green()/blue()/alpha()`，且 `Color` 通道是 `f32`、`ColorU8`/`PremultipliedColorU8` 是 `u8` |
+| `f32::from(u32)` / `usize::from(u32)` | 都不存在（`u32 → f32` 只有 `From<u16>`），这里用 `as` + 定点 `#[allow(cast_precision_loss…)]` |
+
+⇒ §2 那张表里"唯一剩下的未知项 `Metrics` 怎么构造"也一并解决：`Metrics::new(font_size, line_height)`
+是 `const fn`（`buffer.rs:175`）。
+
+### 8.2 混色这条为什么值得单独有单测
+
+`Buffer::draw` 给我们的 alpha 就是**覆盖度**，而目标缓冲是**预乘 u8** ⇒ 混色必须在预乘空间做，
+否则半覆盖的笔画边缘会发暗（这就是"不糊"那条的反面）。`blend_respects_the_coverage_alpha`
+钉住三个边界：`a=0` 不动目标、`a=255` 整块盖掉、`a=128` 落在两者之间且目标 alpha 保持 255。
+
+### 8.3 R2 的入口条件（已经清楚的部分）
+
+- 圆角：`Radii`/`RoundedRect` 的导出路径**仍未核**（本轮没用到就没去猜）—— R2 第一件事就是把它问出来；
+- 双字体：`set_rich_text(&[(text, attrs)])`，中文 span 用 `Family::Name("Noto Sans CJK SC")`、
+  拉丁 span 用 `Family::Name("JetBrains Mono")`（字体已在 `assets/fonts/`）；
+- 性能：现在是**每像素一次闭包 + 一次 `pixels_mut()` 取用**，R2 要改成每字形一次
+  `SwashCache::get_image` + 批量写，否则 §5 的 P99 < 3ms 大概率守不住 —— 这条要在 R3 的
+  基准里见真章，别现在就说"够用"。
