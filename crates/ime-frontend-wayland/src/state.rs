@@ -288,6 +288,15 @@ impl<E: ImeEngine> ImState<E> {
         self.held.next_at
     }
 
+    /// 当前呈现给应用的组合串（`""` 表示没有在组合）。
+    ///
+    /// 渲染层要用它判断"候选窗该不该存在"，所以这里给的是**已生效**的那份，
+    /// 不是引擎内部状态 —— 与 `Request::SetPreedit` 发出去的内容一致。
+    #[must_use = "查询结果需要被使用"]
+    pub fn preedit(&self) -> &str {
+        &self.last_preedit
+    }
+
     /// 当前生效的光标附近文本。
     #[must_use = "查询结果需要被使用"]
     pub fn surrounding(&self) -> Option<&Surrounding> {

@@ -96,6 +96,7 @@ pub mod proto {
 
 pub mod keysyms;
 pub mod loop_;
+pub mod shm;
 pub mod state;
 
 /// 直通时交还给应用的 [`EngineOutput`] 占位大小（阶段 1 的接口契约检查用）。

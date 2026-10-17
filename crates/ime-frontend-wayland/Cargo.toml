@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 calloop = "0.14.4"
 ime-core = { path = "../ime-core" }
+ime-ui = { path = "../ime-ui" }
+tiny-skia = "0.12"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.12", features = ["unstable", "client"] }
 xkbcommon = "0.9.0"

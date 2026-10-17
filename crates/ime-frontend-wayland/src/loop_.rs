@@ -26,10 +26,12 @@ use ime_core::dict::Dict;
 use ime_core::engine_impl::PinyinEngine;
 use ime_core::prefix::KeyPrefixes;
 use wayland_client::backend::WaylandError;
+use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_keyboard::{KeyState, KeymapFormat};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{
     ConnectError, Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum,
@@ -44,6 +46,7 @@ use crate::proto::input_method_v2::client::zwp_input_method_v2::{self, ZwpInputM
 use crate::proto::input_method_v2::client::zwp_input_popup_surface_v2::{
     self, ZwpInputPopupSurfaceV2,
 };
+use crate::shm::{row_damage, ShmCanvas};
 // `content_hint`/`content_purpose` 是 text-input-v3 的枚举，input-method-v2 的事件引用它们。
 use crate::proto::text_input_v3::client::zwp_text_input_v3::ContentHint;
 use crate::proto::virtual_keyboard::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
@@ -176,6 +179,16 @@ pub struct Frontend {
     popup: Option<ZwpInputPopupSurfaceV2>,
     /// 合成器给的候选窗锚点（阶段 7 渲染摆位用）。
     popup_rect: (i32, i32, i32, i32),
+    /// `wl_shm` global（候选窗的像素要靠它送上去）。
+    shm: Option<WlShm>,
+    /// 双缓冲画布：尺寸变了就重建。
+    canvas: Option<ShmCanvas>,
+    /// 上一帧的像素，用来算 damage 矩形（相同就不提交）。
+    last_frame: Option<tiny_skia::Pixmap>,
+    /// 队列句柄：建缓冲、建 surface 都要它，存在这里省得每个回调都往下传。
+    qh: QueueHandle<Self>,
+    /// 字体系统与字形缓存：跨帧活着，命中率才有效果。
+    render_ctx: ime_ui::render::RenderCtx,
     /// keymap 原文的 fd + 长度：`virtual-keyboard` 明写"发 `key` 之前必须先 `keymap`"，
     /// 而那个 fd 已经被我们读成字符串了，所以留一份 `File`（`as_fd()` 可借）+ size。
     keymap_file: Option<(File, u32)>,
@@ -185,11 +198,13 @@ pub struct Frontend {
 }
 
 impl Frontend {
-    fn new(registry: WlRegistry, engine: Engine) -> Self {
+    fn new(registry: WlRegistry, engine: Engine, qh: &QueueHandle<Self>) -> Self {
         Self {
             machine: ImState::new(engine),
             keyboard: None,
             registry,
+            qh: qh.clone(),
+            render_ctx: ime_ui::render::RenderCtx::new(),
             seat: None,
             manager: None,
             vkbd_manager: None,
@@ -200,6 +215,9 @@ impl Frontend {
             surface: None,
             popup: None,
             popup_rect: (0, 0, 0, 0),
+            shm: None,
+            canvas: None,
+            last_frame: None,
             keymap_file: None,
             clock: Clock::new(),
             repeat_at: None,
@@ -213,7 +231,10 @@ impl Frontend {
     }
 
     /// 把状态机吐出的请求写成协议调用。所有回调共用这一个出口，避免"两处映射不一致"。
-    fn send(&self, reqs: &[Request]) {
+    ///
+    /// 末尾顺带重画候选窗：一次按键走到这里一次，所以"一次按键只提交一次 surface"
+    /// 是结构成立的，不需要额外记账。
+    fn send(&mut self, reqs: &[Request]) {
         for req in reqs {
             match req {
                 // 协议侧光标是 `cursor_begin`/`cursor_end` 一对且为 i32；引擎的 caret
@@ -264,6 +285,8 @@ impl Frontend {
                 }
             }
         }
+        let qh = self.qh.clone();
+        self.redraw(&qh);
     }
 
     /// 合成器事件 → 状态机 → 协议请求。
@@ -356,6 +379,9 @@ impl Frontend {
             }
             "wl_compositor" => {
                 self.compositor = Some(registry.bind::<WlCompositor, (), _>(name, version, qh, ()));
+            }
+            "wl_shm" => {
+                self.shm = Some(registry.bind::<WlShm, (), _>(name, version, qh, ()));
             }
             "zwp_input_method_manager_v2" => {
                 self.manager =
@@ -554,7 +580,10 @@ macro_rules! ignore_events {
     };
 }
 
+use wayland_client::protocol::wl_shm_pool::WlShmPool;
+
 ignore_events!(
+    WlShmPool,
     WlSeat,
     WlCompositor,
     WlSurface,
@@ -572,6 +601,103 @@ impl Frontend {
         let surface = compositor.create_surface(qh, ());
         self.popup = Some(im.get_input_popup_surface(&surface, qh, ()));
         self.surface = Some(surface);
+    }
+
+    /// 重画候选窗：状态机 → `ime_ui` 渲染 → `wl_shm` → `attach`/`damage`/`commit`。
+    ///
+    /// 一次按键只走到这里一次（`send` 的末尾），且**帧内容没变就不提交** ——
+    /// 这就是 Spec"不闪"与"一次按键只提交一次 surface"两条的落点。
+    ///
+    /// 没有 popup / 没有 shm / 没有 surface 时直接返回：候选窗画不出来不影响打字
+    /// （preedit 走的是 text-input 那条路），所以这里绝不 panic 也不退出。
+    pub fn redraw(&mut self, qh: &QueueHandle<Self>) {
+        let (Some(popup), Some(shm), Some(surface)) =
+            (self.popup.clone(), self.shm.clone(), self.surface.clone())
+        else {
+            return;
+        };
+        let page = self.machine.candidates();
+        let preedit = self.machine.preedit().to_string();
+        let req = ime_ui::LayoutRequest {
+            page,
+            preedit: &preedit,
+            show_comment: true,
+        };
+        // 空组合时不画：popup 收起来 = 销毁 surface 与 popup 对象（这个接口没有
+        // "改尺寸"的请求，只有 destroy，见 docs/phase-6.md §8 第 5 条）。
+        if preedit.is_empty() && page.len == 0 {
+            self.last_frame = None;
+            self.canvas = None;
+            popup.destroy();
+            surface.destroy();
+            self.surface = None;
+            self.popup = None;
+            return;
+        }
+        let style = ime_ui::theme::Style::DARK;
+        let (w, h) = style.canvas(u32::from(page.len));
+        let needs_new = self
+            .canvas
+            .as_ref()
+            .is_none_or(|c| !c.fits(w, h) || !surface.is_alive());
+        if needs_new {
+            self.canvas = None;
+            self.last_frame = None;
+            match ShmCanvas::new(&shm, qh, w, h) {
+                Ok(canvas) => self.canvas = Some(canvas),
+                Err(e) => {
+                    eprintln!("共享内存建不出来，候选窗这次不画: {e}");
+                    return;
+                }
+            }
+        }
+        let mut pix = match tiny_skia::Pixmap::new(w, h) {
+            Some(pix) => pix,
+            None => return,
+        };
+        ime_ui::render::render_popup(&mut self.render_ctx, &req, &style, &mut pix);
+        let damage = match row_damage(self.last_frame.as_ref(), &pix) {
+            Some(d) => d,
+            None => return,
+        };
+        let painted = self
+            .canvas
+            .as_mut()
+            .is_some_and(|c| c.paint(&surface, &pix, damage));
+        if painted {
+            self.last_frame = Some(pix);
+        }
+    }
+}
+
+/// `wl_shm` 的 `format` 事件：本画布只用 `argb8888`，别的格式忽略即可
+/// （合成器必然支持它 —— `wl_shm` 规范里 `argb8888` 是唯一必须支持的格式）。
+impl Dispatch<WlShm, ()> for Frontend {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlShm,
+        _event: <WlShm as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// `wl_buffer.release`：合成器用完这一格了，标回可写。
+/// udata 就是建缓冲时传进去的格号。
+impl Dispatch<WlBuffer, u32> for Frontend {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlBuffer,
+        event: <WlBuffer as Proxy>::Event,
+        data: &u32,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wayland_client::protocol::wl_buffer::Event::Release) {
+            state.on_buffer_release(*data);
+        }
     }
 }
 
@@ -648,7 +774,7 @@ pub fn run(dicts: &Dicts) -> Result<(), StartError> {
     let mut queue: EventQueue<Frontend> = conn.new_event_queue();
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
-    let mut data = Frontend::new(registry, dicts.engine());
+    let mut data = Frontend::new(registry, dicts.engine(), &qh);
 
     // 1) 收一轮 global，然后**先判定能不能接管**，再碰键盘。
     queue.roundtrip(&mut data).map_err(dispatch_err)?;
@@ -710,6 +836,15 @@ pub fn run(dicts: &Dicts) -> Result<(), StartError> {
 
 fn dispatch_err(e: DispatchError) -> StartError {
     StartError::Dispatch(e)
+}
+
+impl Frontend {
+    /// 合成器归还某一格缓冲：那一格重新可写。
+    pub fn on_buffer_release(&mut self, idx: u32) {
+        if let Some(canvas) = self.canvas.as_mut() {
+            canvas.released(idx);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -267,3 +267,38 @@ tiny-skia 0.12 的 `PathBuilder` **没有**圆角矩形原语：`push_rect`/`pus
    （`input.rs` 那句"阶段 3 起用于高亮候选"与实现不符）。方向键选字归引擎还是归渲染层 = **D28**，
    没定之前 `LayoutRequest.selected` 只能由调用方填。
 
+
+## 10. WP5：`wl_shm` 双缓冲 + popup 上屏（2026-10-17，代码到位、真机那半未验证）
+
+`crates/ime-frontend-wayland/src/shm.rs`（新增）+ `loop_.rs` 接线：`wl_shm` global 认领、
+`ShmCanvas`（`/dev/shm` 建文件**立刻 unlink** ⇒ 进程崩了不留垃圾，全程安全 API 不引 `unsafe`）、
+双缓冲槽位轮换、`attach`/`damage`/`commit`，以及 `Frontend::redraw()` 挂在 `send()` 末尾
+（**一次按键只走到这里一次**，所以"一次按键只提交一次 surface"是结构成立的，不需要额外记账）。
+
+`row_damage` 是**按行**求最小覆盖矩形：两帧完全相同就返回 `None`，也就是**不提交**——
+这就是 Spec"不闪"与"不整窗重绘"的可验证形式。
+
+| 层 | 状态 | 证据 |
+|---|---|---|
+| damage 矩形计算 | **通过** | `first_frame_damages_the_whole_window`、`identical_frames_damage_nothing`、`damage_is_the_smallest_row_box`（只改一行就只报一行；两行不同则外接盒跨 5 行） |
+| 槽位轮换 | **通过** | `slots_rotate_and_refuse_when_both_are_held`：两格都在合成器手里时 `acquire()` 返回 `None` ⇒ 这一帧跳过而不是覆写 |
+| `Damage::union` | **通过** | `union_covers_both_boxes` |
+| 协议调用（`create_pool`/`create_buffer`/`attach`/`damage`/`commit`） | **未验证** | 只过了编译与 clippy |
+| 分数缩放（Spec 任务 3：`wp_viewporter` + `wp_fractional_scale_v1`） | **本轮没做** | 如实记未做：popup 现在按 1× 画；`Style.scale` 字段已留好，接口路径也查到了（`wayland_protocols::wp::fractional_scale`），但没有真机就不写半吊子 |
+
+**真机侧这一轮实际看到的**（sway 1.11 嵌套会话 + `wtype nihao`）：输入法进程常驻、
+`ime.log` 为空、sway 日志无协议错误。但**这不等于跑通了** —— 我用
+`ls -l /proc/<pid>/fd | grep /dev/shm` 去找那个已 unlink 的池文件，**没有**
+⇒ 共享内存池根本没建 ⇒ 按键没走到"有组合串"那一步（foot 没拿到 text-input 焦点，
+或 sway 把虚拟键盘的事件直接送给了焦点面而没进 grab）。这条判据留给下一步用：
+**看 `/dev/shm` 的 deleted fd 在不在，就知道池子建没建**，比"日志没报错"强。
+
+顺带白捡一条 S5 的真机证据（上一轮杀 sway 时的日志）：
+
+```
+与合成器的连接中断: Io error: Broken pipe (os error 32)
+1s 后第 2 次尝试
+连不上 Wayland 合成器: Could not find wayland compositor
+```
+⇒ 断线检测 + 退避重连在真合成器上确实走通了前半段；后半段（合成器回来之后重新接管）
+因为 sway 没再起来，仍属未验证。

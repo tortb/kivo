@@ -476,6 +476,8 @@ dependencies = [
  "bitflags",
  "calloop",
  "ime-core",
+ "ime-ui",
+ "tiny-skia",
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
