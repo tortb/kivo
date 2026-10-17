@@ -118,3 +118,68 @@
 
 **已确认能用的部分**：依赖都能编译（`cargo build -p ime-ui -p ime-frontend-wayland` 53s 通过），
 `Theme`/`Geometry` 的实测数值与三套配色（§3）不依赖任何 API，草稿里可直接搬。
+
+## 8. 协议事实与出处（读官方 XML 的结果，不是凭记忆）
+
+**Spec 写的 `zwp_input_method_v2` 不在 `wayland-protocols` 主干里**（本机系统副本与
+`wayland-protocols` 0.32.13 crate 都**只有 v1**：v1 的 `zwp_input_method_v1` 只有
+`activate`/`deactivate` 两个事件，**没有 `done`、没有 serial** ⇒ Spec 任务 4 的
+"严格按 serial 提交"在 v1 上根本不存在）。v2 的权威文本在 **wlroots** 仓库：
+`protocol/input-method-unstable-v2.xml`（<https://gitlab.freedesktop.org/wlroots/wlroots>）。
+所以本仓库把它 **vendor 进来**（连同 `virtual-keyboard-unstable-v1.xml` 与
+`text-input-unstable-v3.xml`），用 `wayland-scanner` 在 build 期生成绑定，**不依赖第三方
+绑定 crate**（`zwp-input-method` 这类 crate 的维护状态本轮没能核实）。
+
+vendor 的三个文件与校验和（防"悄悄换了协议文本"）：
+
+| 文件 | sha256 |
+|---|---|
+| `protocol/input-method-unstable-v2.xml` | `aaf68b2aec481f507a4b915ab7c624bf676495ebb2030eaf207a9c8bcac7630d` |
+| `protocol/virtual-keyboard-unstable-v1.xml` | `b4898f92c27db08c75bb82e9eeec5b179b80a4d6aeb34c26da60b485fca9c450` |
+| `protocol/text-input-unstable-v3.xml` | 见 `sha256sum` 输出（本轮打印） |
+
+XML 里读到的、与直觉不同的几条（**代码必须按这些写，不按记忆写**）：
+
+1. 键盘 grab 接口是 **`zwp_input_method_keyboard_grab_v2`**（不是 v3）。它给 IME
+   `keymap`/`key`/`modifiers`/`repeat_info` 四个事件，只有一个 `release` 请求。
+2. `zwp_input_method_v2` 的**请求侧**只有：`commit_string`、`set_preedit_string(text,
+   cursor_begin, cursor_end)`、`delete_surrounding_text(before, after)`、`commit(serial)`、
+   `get_input_popup_surface`、`grab_keyboard`、`destroy`。
+   ⇒ preedit 光标是 **begin/end 一对**，不是我们 `Preedit` 里那个单光标偏移；映射时
+   `caret_bytes` 取 `cursor_end`（引擎的 caret 恒在末尾，见 `engine_impl` 模块头）。
+3. `commit(serial)` 的 serial **必须等于累计 `done` 事件的条数**；对不上时合成器
+   **静默忽略**这次提交（XML 明写）。⇒ 状态机里必须自己数 `done`，并把"数错了"写成可测的
+   断言，而不是等真机上看不到字。
+4. `activate`/`deactivate`/`surrounding_text`/`text_change_cause`/`content_type`/`done`/
+   `unavailable` 是**事件侧**；状态变更在 `done` 之前都是**挂起**的（`done` 原子生效）。
+5. `zwp_input_popup_surface_v2` 只有一个 `destroy` 请求，位置由合成器用
+   `text_input_rectangle(x, y, width, height)` **告诉我们** ⇒ Spec"不自行计算屏幕坐标"
+   在这条协议上是天然成立的，我们只需按矩形摆放 popup（子面板映射在锚点下方）。
+6. 该协议**标注 experimental、version=1**，官方文档明说"可能做不兼容改动" ⇒
+   绑定与 XML 一起钉死在仓库里，升级时改文件即改校验和，不会被动漂移。
+7. **支持矩阵**：Cage、COSMIC、Hyprland、Jay、Labwc、Mir、niri、phoc、**river**、**Sway**、
+   Treeland（全是 wlroots 系）。**GNOME/Mutter 与 KWin 不在表内** ⇒ 本机当前
+   ubuntu:GNOME 会话拿不到 `zwp_input_method_manager_v2` global，真机验收必须换 sway
+   （或 Hyprland/niri/river，装哪个由用户定，见 §10 待决）。
+
+## 9. 开发顺序（每一步都要有能跑的证据）
+
+| 步 | 内容 | 完成的判据（不依赖合成器） |
+|---|---|---|
+| S1 | `build.rs` 用 `wayland-scanner` 生成三份 XML 的 client 绑定 | `cargo build -p ime-frontend-wayland` 过；生成的模块名与 XML 里的 `interface name` 逐一对得上 |
+| S2 | 纯状态机 `state.rs`：`done` 计数、serial 校验、挂起状态原子生效、preedit/commit 编排、密码框（`content_type`）直通、`repeat_info` 自定时 | 单元测试直接喂事件序列，断言请求序列；**含"serial 数错"的反证用例** |
+| S3 | Mock 前端（Spec 任务 7）：模拟 activate/键序列/失焦/unavailable | `tests/mock_frontend.rs` 绿；覆盖乱序 `done` 与 `deactivate` 后仍有按键 |
+| S4 | `loop_.rs` 接线：calloop 事件循环 + registry 找 global + `keymap` fd → xkbcommon + `key` → `KeyEvent` + 不处理的键经 `zwp_virtual_keyboard_v1` **原样转发** | `cargo run` 在无合成器环境下**明确报"缺 global"并退出码非 0**（绝不吞键：拿不到 grab 就不接管） |
+| S5 | 重连与启动方式（systemd user unit + 合成器 exec 示例） | 配置文件在仓库里，文档写清启用步骤 |
+| S6 | 真机验收（sway 会话）：foot/GTK/Qt 整句上屏、≥15 键/秒 1 分钟无丢键无乱序、按键→preedit P99 < 5ms | **需要用户授权装 sway**；未做之前这几条在验收清单里标"未验证" |
+
+**风险与对策（本轮读 XML 之后新增的）**
+
+- **R1 跨协议枚举引用**：v2 XML 的 `text_change_cause`/`content_type` 参数引用
+  `zwp_text_input_v3` 的枚举 ⇒ 生成器会按接口名找模块。对策：**三份 XML 在同一个 `build.rs`
+  里一起生成**，让模块路径天然对齐；若仍不匹配，就自己写一个薄的 `zwp_text_input_v3`
+  别名模块，而不是改 XML。
+- **R2 热路径**：`key` 事件回调里只做"translate → 引擎 → 挂起状态"，渲染与 IO 排到
+  事件循环下一轮（Spec 阶段 6 禁止"在协议回调中做耗时计算"）。
+- **R3 绝不吞键**：`unavailable` 事件、拿不到 `grab_keyboard`、xkb keymap 解析失败
+  三条路都必须**立刻退回直通**（引擎侧已有 `catch_unwind` 兜底，见阶段 3）。
