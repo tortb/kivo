@@ -227,5 +227,34 @@ scanner 是过程宏，路径相对 `CARGO_MANIFEST_DIR`，比 build 脚本少�
 三道门禁本轮实测：`cargo fmt --all --check` 无输出、`cargo clippy --workspace
 --all-targets -- -D warnings` 无告警、`cargo test --workspace` **0 failed**。
 
-**仍未做**：S3（`tests/mock_frontend.rs`）、S4（`loop_.rs` + `keysyms.rs` 真接线）、
-S5、S6。候选窗渲染属于阶段 7，本轮没动 `ime-ui`（草稿与 API 事实见 §7）。
+**仍未做**：S4（`loop_.rs` + `keysyms.rs` 真接线）、S5、S6。候选窗渲染属于阶段 7，
+本轮没动 `ime-ui`（草稿与 API 事实见 §7）。
+
+### S3 落地记录（2026-10-17）
+
+`tests/mock_frontend.rs` **5 项全绿**，全部不需要合成器：
+
+| 判据 | 用例 | 证据强度 |
+|---|---|---|
+| 整句转中文 + serial 收尾正确 | `whole_sentence_commits_through_the_protocol_sequence` | **真引擎 + 真词库**（937,467 条）：`nihao`→空格→「你好」，再 `wd`→空格→「我的」（简拼档），累计上屏「你好我的」 |
+| 多余/乱序 `done` 只动计数 | `extra_done_events_only_move_the_serial` | 空 `done` 不改变激活态 |
+| 失焦后仍有按键 → 全量成对转发、不进引擎 | `keys_after_deactivate_are_forwarded_with_pairs` | 引擎调用次数用 `Rc<Cell<_>>` 观察，不是"看输出猜" |
+| `unavailable` 立刻直通 | `unavailable_switches_to_passthrough_at_once` | 同上 |
+| 密码框根本不碰引擎 | `password_field_never_reaches_the_engine` | purpose=8（text-input-v3 枚举实测值） |
+
+词库缺失时打印"未验证"并跳过，其余 4 项与词库无关，照常跑。
+
+## 10. 待决（Spec 未覆盖，等你选，我没有擅自定）
+
+- **D26 候选页怎么走到渲染**：input-method-v2 **没有**"把候选发给合成器"的请求
+  （popup 表面由我们自己画，见 §8 第 5 条），而现在的状态机把 `EngineOutput.candidates`
+  **丢掉了**（`Request` 里没有对应项）。三个选项：
+
+  | 选项 | 做法 | 取舍 |
+  |---|---|---|
+  | A（推荐） | `ImState` 存一份 `last_candidates: CandidatePage`（它是 `Copy`），暴露 `candidates()` | 改动最小、零分配；循环在每次按键后读它并触发重绘 |
+  | B | `Request::ShowCandidates{..}` | 层级错位：这不是发给合成器的协议请求，会让 Mock 的断言序列掺进非协议项 |
+  | C | 循环自己持有引擎、绕过状态机查候选 | 破坏"协议回调里不做决策"，且引擎已 move 进 `ImState`，要改所有权形状 |
+
+  不选也不影响 S4/S5（那两步不画候选窗），但**阶段 7 一开工就要用**，所以先摆出来。
+- **装哪个合成器做 S6 真机验收**：sway（最省事）/ Hyprland / niri / river。需要你授权安装。
