@@ -294,12 +294,58 @@ scanner 是过程宏，路径相对 `CARGO_MANIFEST_DIR`，比 build 脚本少�
 | 翻译不出来 → `None` → 状态机原样转发（不吞键） | `untranslatable_key_is_none` |
 | 坏 keymap 是错误不是 panic | `a_broken_keymap_is_an_error_not_a_panic` |
 
-**S4 剩下的部分**（`loop_.rs`：calloop 事件循环 + registry 找 global + fd→翻译器 +
-virtual keyboard 转发）本轮没动，因为它要在真连接上跑；无合成器环境下能给的只有
-"缺 global 就明确退出码非 0"这一条判据。另外 §10 的 **D26（候选页怎么走到渲染）**
-是 S4 之后、阶段 7 开工前必须定的，我没擅自选。
+**S4 剩下的部分**（`loop_.rs`）本轮之后补上了，见下面的 S4b 记录。另外 §10 的
+**D26（候选页怎么走到渲染）**是阶段 7 开工前必须定的，我没擅自选。
+
+### S4b 落地记录（`loop_.rs` 事件循环接线，2026-10-17）
+
+**先摆一条 API 事实**：`wayland-client` 0.31.15 **没有** calloop 集成（0.31.0 就删掉了，
+CHANGELOG 建议改用 `calloop-wayland-source`），所以 `WaylandSource`/`DataInit`/`PostLoop`
+都不存在。本轮**没有为此新增依赖**（0.3 要求新依赖有理由），而是用 crate 里确实存在的
+原语自己搭：`Connection::AsFd` + `EventQueue::prepare_read/dispatch_pending` +
+`EventLoop::dispatch(timeout)`。
+
+循环形状（三条决定的出处写在 `loop_.rs` 模块头）：
+
+1. `Dispatch` 回调里**直接**发协议请求（proxy 可廉价克隆，请求由 backend 缓冲，循环再
+   `flush`）——这样"回调里不做耗时计算"就是字面成立的：回调里只有状态机 + 发请求。
+2. socket 注册成 `calloop::generic::Generic`，**回调什么都不干**，只负责让 poll 醒来；
+   真正的读用 `prepare_read()` 守卫，且守**在 poll 之前**创建（`ReadEventsGuard` 文档
+   原话），超时后直接 drop 即取消这次预备读。
+3. 自管重复不注册 timer 源，而是把"还有多久该重复"当作 `dispatch` 的 timeout；
+   没有按住键时 timeout = `None`，进程睡在 socket 上，不空转。
+   为此给状态机加了一个访问器 `ImState::next_repeat_at_ms()`（合成器时钟是绝对毫秒，
+   循环那边才有 `Instant`，换算留在 `Clock` 里做）。
+
+降级路径按 R3 写死：`keymap` 读不动/编译不出来 ⇒ `grab.release()` **放开键盘**；
+`zwp_virtual_keyboard_manager_v1` 不在 ⇒ 干脆不 `grab_keyboard`（转不出去的键就是会被吞的键）。
+
+**实测的判据**（`docs/phase-6.md` §9 的 S4 那一行）：
+
+```
+$ cargo run -q -p ime-frontend-wayland          # 本机 XDG_SESSION_TYPE=wayland, WAYLAND_DISPLAY=wayland-0
+合成器没有 zwp_input_method_manager_v2 global：input-method-v2 是 wlroots 系的协议，
+GNOME/Mutter 与 KWin 不提供（支持矩阵见 docs/phase-6.md §8 第 7 条）。
+请在 sway / Hyprland / niri / river 会话里启动本程序；它不会退化成"抢了键盘又不干活"。
+$ echo $?
+1
+```
+
+词库在这条路径之前已经加载成功（`open_engine` 用 `Box::leak` 把 `Dict`/`KeyPrefixes`
+提到 `'static`，进程生命周期内常驻），退出前**没有**创建过 grab。
+
+**必须说清的证据边界**：`loop_.rs` 里"global 在"之后的那半（IM 对象、grab、vkbd、popup
+的创建与事件分发）本轮**只过了编译与 clippy，没有真实跑过** —— 本机合成器不支持这个
+协议，跑不到那条分支。所以 §9 的 S6（真机验收）与下面 D27 没解决之前，这几条在验收
+清单里只能是**未验证**：整句上屏、≥15 键/秒 1 分钟无丢键、按键→preedit P99 < 5ms、
+`virtual-keyboard` 的 keymap 复述是否被合成器接受、合成器会不会自己发 `Repeated`
+（若发，自管重复会与之叠加，这是我在代码注释里点名的未决项）。
+
+三道门禁本轮实测：`cargo fmt --all --check` 通过、`cargo clippy --workspace
+--all-targets -- -D warnings` 无告警、`cargo test --workspace` **201 passed / 0 failed**。
 
 ## 10. 待决（Spec 未覆盖，等你选，我没有擅自定）
+
 
 - **D26 候选页怎么走到渲染**：input-method-v2 **没有**"把候选发给合成器"的请求
   （popup 表面由我们自己画，见 §8 第 5 条），而现在的状态机把 `EngineOutput.candidates`
@@ -313,3 +359,12 @@ virtual keyboard 转发）本轮没动，因为它要在真连接上跑；无合
 
   不选也不影响 S4/S5（那两步不画候选窗），但**阶段 7 一开工就要用**，所以先摆出来。
 - **装哪个合成器做 S6 真机验收**：sway（最省事）/ Hyprland / niri / river。需要你授权安装。
+- **D27 `loop_.rs` 那半怎么验**（现在的状态：编译 + clippy 过，运行路径未验证）：
+  | 选项 | 做法 | 取舍 |
+  |---|---|---|
+  | A | 装 sway，在临时会话里跑真连接（就是 S6） | 证据最强，但要你授权动系统包，且会占用你的机器 |
+  | B | 用 `wayland-client` 自带的**测试后端**（`backend::Testing`）在进程内造一个假合成器，把 `Dispatch` 回调和请求序列喂给它 | 不需要合成器、不需要装包，能验"global→IM→grab→key→请求"这条接线的正确性；但它是**新引入的验证手段**，按你定的规矩我得先说明必要性再等你认可 |
+  | C | 先不动，等阶段 7 渲染接上再一起上真机 | 最省时间，但 `loop_.rs` 会长期停在"只过了编译"这一档 |
+  我倾向 **B**（不碰你的系统、又把"未验证"的范围从整个 S4 缩到真机才有的时序行为）；
+  需要装包的话 A 才是唯一能覆盖 §9 S6 那三条的路径。**你定。**
+

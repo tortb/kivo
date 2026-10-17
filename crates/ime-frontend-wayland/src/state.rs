@@ -256,6 +256,16 @@ impl<E: ImeEngine> ImState<E> {
         self.repeat
     }
 
+    /// 下一次自动重复该落在的合成器时刻（毫秒），`None` = 现在没有需要重复的键。
+    ///
+    /// 循环那边要的是"还要等多久"，而这里的时刻是合成器时钟上的绝对值
+    /// （`key` 事件的时间戳只有毫秒粒度，没有基准点），所以只把这个值交出去，
+    /// 由拿着 `Instant` 的那一层去做换算。
+    #[must_use = "查询结果需要被使用"]
+    pub fn next_repeat_at_ms(&self) -> Option<u32> {
+        self.held.next_at
+    }
+
     /// 当前生效的光标附近文本。
     #[must_use = "查询结果需要被使用"]
     pub fn surrounding(&self) -> Option<&Surrounding> {
