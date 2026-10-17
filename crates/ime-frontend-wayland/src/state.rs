@@ -24,6 +24,7 @@
 use ime_core::engine::ImeEngine;
 use ime_core::input::{Key, KeyEvent, Modifiers};
 use ime_core::output::EngineOutput;
+use ime_core::CandidatePage;
 
 /// `content_purpose` 里必须直通的两种（XML 实测值：password=8、pin=9）。
 pub const PURPOSE_PASSWORD: u32 = 8;
@@ -201,6 +202,13 @@ pub struct ImState<E: ImeEngine> {
     last_preedit: String,
     /// 上一次发给引擎的 `time_us`，用来把毫秒回绕夹成非递减。
     last_engine_time: u64,
+    /// 当前该呈现的候选页（决策 **D26=A**）。
+    ///
+    /// 为什么状态机要存这一页：`input-method-v2` **没有**"把候选发给合成器"的请求
+    /// —— popup 表面是客户端自己画的（见 `docs/phase-6.md` §8 第 5 条）。所以候选不走
+    /// `Request`，而是留在这里由事件循环取去触发重绘。它是 `Copy` 的定长页，
+    /// 存一份不额外分配。
+    candidates: CandidatePage,
 }
 
 impl<E: ImeEngine> ImState<E> {
@@ -218,6 +226,7 @@ impl<E: ImeEngine> ImState<E> {
             held: Held::default(),
             last_preedit: String::new(),
             last_engine_time: 0,
+            candidates: CandidatePage::EMPTY,
         }
     }
 
@@ -254,6 +263,19 @@ impl<E: ImeEngine> ImState<E> {
     #[must_use = "查询结果需要被使用"]
     pub fn repeat_info(&self) -> RepeatInfo {
         self.repeat
+    }
+
+    /// 当前该呈现的候选页（决策 **D26=A**：候选不走协议请求，由事件循环取去重绘 popup）。
+    ///
+    /// 规则只有一条：**没有组合串就没有候选**。所以这里不做"每条直通路径记得清一下"
+    /// 那种散落维护（漏一条就是留着旧候选在屏上），而是跟着 `last_preedit` 走 ——
+    /// 失焦、unavailable、上屏之后 preedit 一律清空，候选也就跟着消失。
+    #[must_use = "查询结果需要被使用"]
+    pub fn candidates(&self) -> CandidatePage {
+        if self.last_preedit.is_empty() {
+            return CandidatePage::EMPTY;
+        }
+        self.candidates
     }
 
     /// 下一次自动重复该落在的合成器时刻（毫秒），`None` = 现在没有需要重复的键。
@@ -466,6 +488,7 @@ impl<E: ImeEngine> ImState<E> {
                 text: commit.clone(),
             });
         }
+        self.candidates = engine_out.candidates;
         let caret = u32::from(engine_out.preedit.caret_bytes);
         let text = engine_out.preedit.text.as_str().to_string();
         out.push(Request::SetPreedit {
@@ -557,7 +580,11 @@ mod tests {
                     EngineOutput {
                         consumed: true,
                         preedit: preedit(&self.buf.clone()),
-                        candidates: CandidatePage::EMPTY,
+                        // 假一个"每条字母多一个候选"的页，够用来断言 D26 那条呈现规则。
+                        candidates: CandidatePage {
+                            len: self.buf.len() as u8,
+                            ..CandidatePage::EMPTY
+                        },
                         commit: None,
                     }
                 }
@@ -858,6 +885,41 @@ mod tests {
         assert!(s.is_passthrough(), "unavailable 要立刻直通，不等 done");
         assert_eq!(preedit_of(&out).as_deref(), Some(""));
         assert_eq!(forwards(&s.on_key(press('b', 2))), vec![true]);
+    }
+
+    /// D26=A：候选不走协议请求，留在状态机里给事件循环取。
+    #[test]
+    fn candidates_come_from_the_engine_while_composing() {
+        let mut s = new_state();
+        activate_and_settle(&mut s);
+        assert_eq!(s.candidates().len, 0, "没打字之前不该有候选");
+        s.on_key(press('n', 1));
+        assert_eq!(s.candidates().len, 1, "组合串在长，候选页就得跟着更新");
+        s.on_key(press('i', 2));
+        assert_eq!(s.candidates().len, 2);
+    }
+
+    #[test]
+    fn candidates_disappear_with_the_composition() {
+        let mut s = new_state();
+        activate_and_settle(&mut s);
+        s.on_key(press('n', 1));
+        assert_eq!(s.candidates().len, 1);
+        // 上屏：preedit 清空 ⇒ 这一页不该继续留在屏上（旧候选挂在屏上是可见的错）。
+        s.on_key(KeyInput {
+            time: 2,
+            raw: 57,
+            pressed: true,
+            key: Some(Key::Space),
+            mods: Modifiers::NONE,
+        });
+        assert_eq!(s.candidates().len, 0, "上屏之后候选要跟着空掉");
+        // 失焦是同一条规则的另一边。
+        s.on_key(press('a', 3));
+        assert_eq!(s.candidates().len, 1);
+        s.on_compositor(CompositorEvent::Deactivate);
+        s.on_compositor(CompositorEvent::Done);
+        assert_eq!(s.candidates().len, 0, "失焦之后不留候选");
     }
 
     #[test]

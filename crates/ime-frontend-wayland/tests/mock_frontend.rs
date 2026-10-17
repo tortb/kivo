@@ -181,6 +181,18 @@ fn whole_sentence_commits_through_the_protocol_sequence() {
         f.tap(c, 100 + i as u32);
     }
     assert_eq!(f.preedit().as_deref(), Some("nihao"), "组合串要原样呈现");
+    // D26=A 的正向证据：候选页确实从引擎走到了前端这一侧（popup 要画的就是它）。
+    let page = f.state.candidates();
+    assert_eq!(
+        page.items[0].text.as_str(),
+        "你好",
+        "第一条候选就是会上屏的那个"
+    );
+    assert!(
+        page.total_candidates > 1,
+        "真实词库不该只给一条候选：{}",
+        page.total_candidates
+    );
     assert!(
         !f.serials().is_empty(),
         "每次按键都得用一次 commit 收尾，否则挂着的 preedit 永不生效"
@@ -188,6 +200,7 @@ fn whole_sentence_commits_through_the_protocol_sequence() {
     f.tap_key(Key::Space, 57, 110);
     assert_eq!(f.committed(), "你好", "空格选第一候选");
     assert_eq!(f.preedit().as_deref(), Some(""), "上屏后 preedit 必须清空");
+    assert_eq!(f.state.candidates().len, 0, "上屏后候选页也要跟着空掉");
     assert!(
         f.forward_count(raw_of('n')) == 0,
         "整句被引擎吃掉，不该有任何键回流"
