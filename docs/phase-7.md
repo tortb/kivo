@@ -116,6 +116,43 @@ Spec 的目标一句话是"跟手、清晰、不闪、不糊"，这四件事各�
 但这动的是"许可证路线 A"的边界，得你点头。下一步无论选哪条，R1 的 spike 都先在本机
 现有的 `NotoSansCJK-Regular.ttc` 上跑 —— spike 只证明 API 通不通，不涉及分发。
 
+### 6.2 用户裁定（2026-10-17 晚）：中文思源 + 英文 JetBrains Mono，以及一条实测把 F 消解掉
+
+裁定原文：**中文用思源，英文用 JetBrains Mono。**
+
+动手前先查本机与许可证条款，结果直接改变了这道题：
+
+| 查的东西 | 命令 | 结果 |
+|---|---|---|
+| 本机有没有思源 / JetBrains Mono | `fc-list \| grep -iE "source han\|jetbrains"`、`find /usr/share/fonts …` | **两个都没有**；有的是 `fonts-noto-cjk`（`/usr/share/fonts/opentype/noto/NotoSansCJK-*.ttc`） |
+| Noto 的许可证文本是不是 OFL | `grep -iE "SIL OPEN FONT LICENSE" /usr/share/doc/fonts-noto-cjk/copyright` | 是，**SIL OFL 1.1** 原文 |
+| **Noto 有没有声明 Reserved Font Name** | `grep -a -c -o "Reserved Font Name" NotoSansCJK-Regular.ttc`（name 表 ID 0 里嵌着许可证原文） | **0 次命中**；版权行是 `Copyright 2014-2021 Adobe (http://www.adobe.com/). Noto is a trademark of Google Inc.` |
+
+⇒ **F1/F2/F3 这道选择题被消解了**：Noto Sans CJK 与 Source Han Sans 是**同一批字形**
+（Adobe 与 Google 的联合项目，只是发布名不同），而 Noto 这份**没有声明保留名** ——
+OFL 只在字体自己声明 RFN 时才限制改名，所以：
+
+- **子集化不需要改名**（原 F2 里最别扭的那条约束不成立）；
+- 随包分发**合法且干净**：带子集 + OFL 1.1 全文 + Adobe/Google 的原始版权声明，
+  并在 `LICENSE_DECISION.md` 里写明"中文字形来自 Noto Sans CJK（= Source Han Sans 同源字形）"；
+- 体积按需要裁剪（比如常用汉字表 + 拉丁），不必背 150 MB。
+
+**两点还没核、不能凭印象**：
+
+1. Adobe 上游那个**叫 "Source Han Sans"** 的发行版**是否声明了保留名**（按惯例是声明了的），
+   所以如果哪天真要用 Adobe 那份原文件名发布，得下载它的 `LICENSE.txt` 逐字读；
+   走 Noto 这条就没这个问题。
+2. **JetBrains Mono 本机没有**，且它的 OFL 有没有声明保留名**还没读过**。
+   它同样是 OFL 系（可嵌入可再分发），但改名条款要看到它的 `LICENSE` 才算数。
+   ⇒ 需要下一轮：下载 JetBrains Mono 的 `LICENSE.txt` + 字体文件，读 name 表 ID 0；
+   顺带把子集化需要的 `fonttools`（Python）作为**构建期**依赖评估（本机现在没装，
+   `python3 -c "import fontTools"` 失败，我不为此擅自 pip install）。
+
+**R1 spike 不受这条阻塞**：先用本机 `NotoSansCJK-Regular.ttc` 跑通 tiny-skia + cosmic-text
+那条"取字形位图 → 混进 `PixmapMut`"的路；拉丁字形暂时用同一份 Noto 的西文字形顶上，
+等 JetBrains Mono 的许可证读过之后在 R2 换成双字体（数字/拼音注释用它，中文用思源同源）。
+
+
 
 ## 7. 挂着的另一件事（D25，用户已裁 = A，排在阶段 7 之后）
 
