@@ -38,9 +38,20 @@ Spec 的目标一句话是"跟手、清晰、不闪、不糊"，这四件事各�
 | `Paint` 从 `painter` 导出，`Path`/`PathBuilder` 从 `tiny_skia_path` 导出 | `lib.rs:63/70` | `PathBuilder::new()` 直接返回 `PathBuilder`（不是 `Option`）—— 上一版的第二个错 |
 | `Radii`/`RoundedRect` **不在** tiny-skia 根的 re-export 列表里 | `lib.rs:68-70` 只有 `IntRect/IntSize/Rect/...` | 圆角要走 `tiny-skia-path` 那边的真实名字，写 spike 时第一件事就是把它试出来 |
 
-`cosmic-text 0.17.2`：`Attrs` **没有** `size()`（上一版实测），字号另走别的路径；
-`SwashImage` 没有 `plane/x/y` 三个字段。**这两条本轮还没重新核实到签名级**，
-所以 spike 的第一目标是"取字形位图 → 混合进 `PixmapMut`"这 20 行，别的都先不写。
+`cosmic-text 0.17.2`（本轮按签名级核实，`src/attrs.rs`、`src/buffer.rs`）：
+
+| 事实 | 出处 | 影响 |
+|---|---|---|
+| `Attrs` **没有** `size()`；结构体字段里根本没有字号：`color_opt/family/stretch/style/weight/metadata/cache_key_flags/metrics_opt/letter_spacing_opt/font_features` | `attrs.rs:228-242` | 上一版的 `Attrs::new().size(f32)` 就是这么炸的 |
+| 字号走 **`Attrs::metrics(Metrics)`**（`attrs.rs:305`，内部存进 `metrics_opt`）；`Metrics` 从 `crate::Metrics` 引入（`attrs.rs:10`），带 `font_size: f32` 的是 `CacheMetrics`（`attrs.rs:107/114/123` 是它的位压缩） | `attrs.rs:300-309`、`attrs.rs:10` | 上一版的 `Attrs::new().size(f32)` 就是这么炸的。**`Metrics` 具体怎么构造（`Metrics::new(字号)` 还是结构体字面量）本轮没核到，R1 第一步就是把它读出来** |
+| `Buffer::set_size(&mut self, Option<f32>, Option<f32>)` 是**排版盒尺寸**，不是字号 | `buffer.rs:1410`（另一处 `:641` 是 `Text` 侧同名方法，带 `&mut FontSystem`） | 两者别再混 |
+| `Buffer::set_rich_text(spans, default_attrs, shaping, alignment)`，span 是 `(&str, Attrs)` 迭代器 | `buffer.rs:1464-1472` | 双字体（中文思源同源 + 拉丁 JetBrains Mono）就是两个 span 各带自己的 `family` |
+| `Buffer::draw(&mut self, cache: &mut SwashCache, color: Color, f)` | `buffer.rs:1490` | 回调 `f` 拿到的是字形位图，"混进 `PixmapMut`"这步就在这里 |
+| `crate::Color` 与 `tiny_skia::Color` 仍是两种类型 | 两处各自的导出列表 | `draw` 收 cosmic 的，`Paint::set_color` 收 tiny-skia 的，中间要换算 |
+
+**R1 只剩一个未知项**：`Metrics` 的构造式。上一版炸的七类 API 里，六类现在都有签名级出处，
+剩下的就是它 —— 所以 R1 的第一次编译尝试专门用来把它问出来，别一次铺三件事。
+
 
 ## 3. 准备创建/修改的文件
 
