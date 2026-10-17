@@ -13,6 +13,11 @@ ime-core = { path = "../ime-core" }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.12", features = ["unstable", "client"] }
 xkbcommon = "0.9.0"
+# 阶段 6 S1：协议绑定由仓库里 vendor 的 XML 现场生成（`generate_client_code!` 是 proc-macro，
+# 所以是普通依赖而不是 build-dependency）。理由见 docs/phase-6.md §8。
+wayland-scanner = "0.31"
+# 生成代码里直接用到位标志（枚举组合），所以是本 crate 的直接依赖。
+bitflags = "2"
 # 阶段 6 引入 wayland-client / wayland-protocols / calloop / xkbcommon，
 # 选型、许可证与维护状态在 docs/phase-6.md 说明。
 

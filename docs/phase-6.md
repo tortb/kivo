@@ -136,7 +136,7 @@ vendor 的三个文件与校验和（防"悄悄换了协议文本"）：
 |---|---|
 | `protocol/input-method-unstable-v2.xml` | `aaf68b2aec481f507a4b915ab7c624bf676495ebb2030eaf207a9c8bcac7630d` |
 | `protocol/virtual-keyboard-unstable-v1.xml` | `b4898f92c27db08c75bb82e9eeec5b179b80a4d6aeb34c26da60b485fca9c450` |
-| `protocol/text-input-unstable-v3.xml` | 见 `sha256sum` 输出（本轮打印） |
+| `protocol/text-input-unstable-v3.xml` | `2d08f2cddb463e169c23f1c34769de12ae255540e51ee8f515b54667d60b90ba` |
 
 XML 里读到的、与直觉不同的几条（**代码必须按这些写，不按记忆写**）：
 

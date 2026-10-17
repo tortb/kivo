@@ -473,10 +473,12 @@ dependencies = [
 name = "ime-frontend-wayland"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "calloop",
  "ime-core",
  "wayland-client",
  "wayland-protocols",
+ "wayland-scanner",
  "xkbcommon",
 ]
 
