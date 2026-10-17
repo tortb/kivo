@@ -1,0 +1,94 @@
+# 阶段 7：候选窗（前置陈述 + 渲染库事实）
+
+按 0.5 的规矩，开工前先交**理解 / 文件清单 / 风险点**，外部事实一律给出处。
+范围由用户裁定（2026-10-17）：**按三张参考 PNG 高度还原**（含拼音注释、序号、高亮、翻页指示）。
+
+## 1. 我对本阶段的理解
+
+Spec 的目标一句话是"跟手、清晰、不闪、不糊"，这四件事各自对应一条可测的口径：
+
+| 目标词 | 落到哪件事 | 怎么量 |
+|---|---|---|
+| 跟手 | 按键 → 候选窗上屏的端到端仍守 0.2 的红线 | 渲染单独打点 P99 < 3ms + 引擎数字相加 |
+| 清晰 | 分数缩放（125%/150%）下字形不糊 | `wp_fractional_scale_v1` + `wp_viewporter`，人工清单 + 截图存档 |
+| 不闪 | 双缓冲 + 只提交 damage，一次按键只 `surface.commit` 一次 | 帧时间分布，连打不掉帧 |
+| 不糊（视觉） | 圆角/间距/配色与参考图一致 | §3 of `docs/phase-6.md` 的实测几何 + 三套配色表 |
+
+**与阶段 6 的接缝**：候选数据已经能取到了 —— D26=A 之后 `ImState::candidates()` 返回
+`CandidatePage`（`Copy`），popup 的 surface 也已经由 `get_input_popup_surface` 建好，
+位置是合成器给的 `text_input_rectangle`（`Frontend::popup_rect()`）。本阶段填的就是
+"这个空 surface 里画什么、怎么画、什么时候提交"。
+
+**禁止项**（Spec 原文）：不用 GTK/Qt/iced 等重型框架；**不整窗重绘**。
+
+## 2. 渲染库事实（本轮从 crate 源码读，不再凭记忆）
+
+上一版渲染器编译失败 17 处，全部是 API 判断错，不是逻辑错（记录在
+`docs/phase-6.md` §7，草稿在 `docs/drafts/ime-ui-render.rs.txt`，几何与配色可搬）。
+本轮先把真实签名钉下来：
+
+`tiny-skia 0.12.0`（`src/lib.rs:59-70`、`src/pixmap.rs`）：
+
+| 事实 | 出处 | 影响 |
+|---|---|---|
+| **没有 `Surface`**。可画缓冲是 `Pixmap` / `PixmapMut` / `PixmapRef` | `lib.rs:64` 的 `pub use pixmap::{Pixmap, PixmapMut, PixmapRef, BYTES_PER_PIXEL}` | 上一版所有 `Surface::...` 都要换成 `Pixmap` 上的方法 |
+| `Pixmap::new(width: u32, height: u32) -> Option<Self>` | `pixmap.rs:43` | 返回 `Option`（尺寸溢出/为 0 时 `None`），不是 `Result` |
+| `encode_png(&self) -> Result<Vec<u8>, png::EncodingError>` | `pixmap.rs:175/410` | **离屏出 PNG 对图不用引新依赖**（`png` 已是 tiny-skia 的直接依赖），验收清单要的"截图存档"就靠这条 |
+| 颜色是 `Color` / `ColorU8` / `PremultipliedColor` / `PremultipliedColorU8` 四种，`ALPHA_OPAQUE` 等常数另给 | `lib.rs:60-61` | `cosmic_text::Color` 与 `tiny_skia::Color` **不是同一类型**，跨库要先换算（上一版就栽在这） |
+| `Paint` 从 `painter` 导出，`Path`/`PathBuilder` 从 `tiny_skia_path` 导出 | `lib.rs:63/70` | `PathBuilder::new()` 直接返回 `PathBuilder`（不是 `Option`）—— 上一版的第二个错 |
+| `Radii`/`RoundedRect` **不在** tiny-skia 根的 re-export 列表里 | `lib.rs:68-70` 只有 `IntRect/IntSize/Rect/...` | 圆角要走 `tiny-skia-path` 那边的真实名字，写 spike 时第一件事就是把它试出来 |
+
+`cosmic-text 0.17.2`：`Attrs` **没有** `size()`（上一版实测），字号另走别的路径；
+`SwashImage` 没有 `plane/x/y` 三个字段。**这两条本轮还没重新核实到签名级**，
+所以 spike 的第一目标是"取字形位图 → 混合进 `PixmapMut`"这 20 行，别的都先不写。
+
+## 3. 准备创建/修改的文件
+
+| 文件 | 内容 |
+|---|---|
+| `crates/ime-ui/src/lib.rs` | 骨架 → `Theme`/`Geometry`（从 §3 of phase-6 与草稿搬实测值）+ 渲染入口 |
+| `crates/ime-ui/src/render.rs` | `Pixmap` 上的绘制：preedit 胶囊、候选胶囊、序号、高亮、翻页指示、拼音注释、长候选截断 |
+| `crates/ime-ui/src/text.rs` | cosmic-text 排字 + 字形缓存 |
+| `crates/ime-ui/tests/offscreen.rs` | **不需要合成器**的对图测试：离屏渲染 → `encode_png` → 与参考尺寸/颜色断言（几何断言用 §3 的实测数值，不靠目测） |
+| `crates/ime-ui/benches/` + `crates/ime-bench` | 新场景 `popup_render`，红线 P99 < 3ms（附录 A 口径、≥10000 样本） |
+| `crates/ime-frontend-wayland/src/shm.rs` | `wl_shm` 缓冲池、双缓冲、`damage` 提交 |
+| `crates/ime-frontend-wayland/src/scale.rs` | `wp_viewporter` + `wp_fractional_scale_v1` |
+| `docs/phase-7.md` | 本文件继续写：前置陈述 → 落地记录 → 验收清单 |
+
+依赖：`tiny-skia`、`cosmic-text` 已在 `crates/ime-ui/Cargo.toml`（阶段 6 §5 已列许可证与维护状态）；
+`wl_shm` / `viewporter` / `fractional-scale` 三份 XML 需要 vendor（`viewporter.xml` 在 wayland-protocols
+主干、`fractional-scale` 在 `wp-fractional-scale-unstable-v1.xml`——**具体文件与 sha256 待我读到再记，
+不凭记忆写**）。
+
+## 4. 风险点（提前摆）
+
+1. **API 再猜一次就再退一回**。对策：先写 20 行 spike（只画一个"你"字 + 一个圆角胶囊），
+   编译过了再谈布局与主题；spike 不通过就只交 spike，不铺开。
+2. **中文字体从哪来**。cosmic-text 需要字体数据；本机路径（`/usr/share/fonts` 的哪一款）
+   与随包分发（许可证路线 A 下能不能带一款、带哪款）是**两个问题**，后者是决策不是代码。
+3. **damage-only 提交与"一次按键只提交一次 surface"要能证**。否则 §2 的"不闪"只是形容词。
+4. **分数缩放**：`wp_fractional_scale_v1` 与 `wl_fractional_scale` 是两个不同接口，
+   sway 支持哪个必须读协议与合成器代码，不能按记忆写。
+5. **端到端红线是相加的**：引擎 P99（debug 档已认证 343µs 量级）+ 渲染 P99 要仍守住 0.2。
+   渲染预算 3ms 看着宽松，但连打时是每键一次全量排版，字形缓存命中率要一起报。
+6. **与阶段 6 的时序**：preedit 与候选**分开提交**（Spec 任务 6），而现在 popup 内容还没接上
+   `ImState::candidates()`；接的时候不能把"一次按键一次 commit(serial)"那条纪律带坏。
+
+## 5. 开发顺序（每步都要有不需要合成器的证据）
+
+| 步 | 内容 | 判据 |
+|---|---|---|
+| R1 | tiny-skia + cosmic-text 最小 spike：一个胶囊 + 一个"你"字，`encode_png` 出图 | `cargo test -p ime-ui` 绿 + 磁盘上真有那张 PNG |
+| R2 | `Theme`/`Geometry` 按 §3 of phase-6 实测值落地，横排布局 + 高亮 + 序号 + 翻页指示 + 拼音注释 | 离屏对图测试：尺寸/间距/颜色断言实测数值 |
+| R3 | 字形缓存 + 长候选截断 + 竖排 | 缓存命中率有数字；截断策略有单测 |
+| R4 | `wl_shm` + 双缓冲 + damage + viewporter/fractional-scale | 无合成器部分：缓冲尺寸固定、只提交 damage 的断言；真机部分仍需 sway（S6 一起） |
+| R5 | `popup_render` 基准场景 + 端到端相加红线 | 附录 A 口径，≥10000 样本，安静机器 |
+| R6 | 亮/暗主题 + portal color-scheme | 主题切换即时生效；两套色值来自 §3 的实测表 |
+
+## 6. 挂着的另一件事（用户已裁，但排在阶段 7 之后）
+
+**D25 = A（容错单独一格预算）**：新增第三区 `MAX_TYPO_EDGES_PER_POS=32`、
+`MAX_TYPO_STATES_PER_POS=8`、`Mark.nt`，`all_edges_from` 从两段变三段，
+改完必须**重验"增量构建 ≡ 全量重建"那条已签字属性**（每区仍要"纯追加 + 终点列升序到达"
+在两种构建模式下同时成立，这是当初否掉 D21=A 的同一条理由），然后重测 110 条分块与
+全开档延迟。**教训照旧：这类热路径不变量的改动不能整包交给子代理**（上一轮被用户打断过一次）。
