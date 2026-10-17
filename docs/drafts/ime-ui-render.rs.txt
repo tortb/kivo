@@ -1,0 +1,540 @@
+//! # ime-ui —— 候选窗渲染
+//!
+//! 只消费 [`ime_core`] 的输出类型，不做任何输入决策；允许被 Wayland 前端复用，
+//! **禁止**被 `ime-core` 反向依赖。
+//!
+//! # 尺寸与配色从哪来
+//!
+//! 全部常数来自仓库根目录那三张参考 PNG 的**像素测量**（过程与数字见
+//! `docs/phase-6.md` §3），不是目测。图是 1536×1024，下面的数就是图上的像素：
+//! preedit 条 y 385..455（高 70）、候选条 y 476..550（高 75）、两条纵向间距 21、
+//! 条内左边距 18、候选项间距 133、高亮块宽 133。
+//!
+//! **口径提醒**：这些是"图上的像素"，不是逻辑像素。真机上要按
+//! `wp_fractional_scale_v1` 报告的倍率换算（阶段 7 任务 3），所以 [`Geometry`] 与
+//! [`Theme`] 分开存，缩放只乘在 [`Geometry`] 上。
+
+#![forbid(unsafe_code)]
+
+use cosmic_text::{
+    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache,
+};
+use ime_core::CandidatePage;
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Radii, RoundedRect, Surface, Transform};
+
+/// 一屏候选渲染所需的最小信息：候选页 + 是否需要拼音注释。
+#[derive(Clone, Copy, Debug)]
+pub struct LayoutRequest {
+    /// 要显示的候选页。
+    pub page: CandidatePage,
+    /// 是否绘制拼音注释（阶段 7 的可选项）。
+    pub show_comment: bool,
+}
+
+/// 一套主题的配色。字段名对齐参考图上的元素，避免"bg1/bg2"这种看图猜的命名。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    /// 主题名（打印与断言用）。
+    pub name: &'static str,
+    /// 参考图左上角那块壁纸色。真机上这块由合成器的背景决定，这里留着只为
+    /// **离屏对照**时能叠出与参考图可比的像素。
+    pub canvas_bg: Color,
+    /// 上条（preedit）底色。
+    pub preedit_bg: Color,
+    /// 下条（候选）底色。
+    pub candidate_bg: Color,
+    /// 首选高亮块。
+    pub highlight: Color,
+    /// 右端语言切换胶囊。
+    pub lang_button_bg: Color,
+    /// 正文（候选词、preedit 文本）。
+    pub text: Color,
+    /// 序号与图标：比正文弱一档。
+    pub muted: Color,
+    /// 高亮块里的反白文字。
+    pub on_highlight: Color,
+    /// 描边：参考图两条胶囊都有一圈比自身底色略亮的细边。
+    pub border: Color,
+}
+
+/// `#RRGGBB` → `tiny_skia::Color`。写成 const fn 是因为主题表想在编译期就定下来，
+/// 运行时解析一次一次的字符串会把"渲染不许出现在按键路径上"这条约束变模糊。
+const fn rgb(hex: u32) -> Color {
+    let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xFF) as f32 / 255.0;
+    let b = (hex & 0xFF) as f32 / 255.0;
+    // `Color::from_rgba` 在 tiny-skia 里不是 const，所以这里手工构造：
+    // 分量已经在 0..=1 区间，alpha 不透明。
+    match Color::from_rgba(r, g, b, 1.0) {
+        Some(c) => c,
+        None => unreachable!("上面的位移与除法不可能给出区间外的分量"),
+    }
+}
+
+impl Theme {
+    /// 深蓝暗色（参考图 `310016DF…png`）。
+    pub const DARK: Self = Self {
+        name: "dark",
+        canvas_bg: rgb(0x20_2D_43),
+        preedit_bg: rgb(0x25_2D_42),
+        candidate_bg: rgb(0x1B_22_31),
+        highlight: rgb(0x24_4B_B8),
+        lang_button_bg: rgb(0x26_2B_3B),
+        text: rgb(0xD2_D4_DE),
+        muted: rgb(0x8A_93_A8),
+        on_highlight: rgb(0xFF_FF_FF),
+        border: rgb(0x3A_44_5C),
+    };
+
+    /// 粉色亮色（参考图 `3709C7DB…png`）。
+    pub const PINK: Self = Self {
+        name: "pink",
+        canvas_bg: rgb(0xF6_D9_E6),
+        preedit_bg: rgb(0xF7_E7_EF),
+        candidate_bg: rgb(0xF9_EA_F3),
+        highlight: rgb(0xF2_66_95),
+        lang_button_bg: rgb(0xF2_D9_E4),
+        text: rgb(0x2B_22_30),
+        muted: rgb(0xA8_8F_9E),
+        on_highlight: rgb(0xFF_FF_FF),
+        border: rgb(0xE4_C8_D8),
+    };
+
+    /// 蓝灰亮色（参考图 `FA9DF5AD…png`）。
+    pub const BLUE: Self = Self {
+        name: "blue",
+        canvas_bg: rgb(0xC9_D4_E4),
+        preedit_bg: rgb(0xE4_E9_F0),
+        candidate_bg: rgb(0xEB_EF_F6),
+        highlight: rgb(0x7E_97_CF),
+        lang_button_bg: rgb(0xD7_DA_DF),
+        text: rgb(0x1F_27_33),
+        muted: rgb(0x8B_95_A6),
+        on_highlight: rgb(0x14_1A_24),
+        border: rgb(0xCF_D8_E6),
+    };
+
+    /// 三套内置主题，顺序与参考图一致。
+    #[must_use = "返回的是主题表，需要被使用"]
+    pub const fn all() -> [Theme; 3] {
+        [Self::DARK, Self::PINK, Self::BLUE]
+    }
+}
+
+/// 几何（参考图像素口径，缩放由 `scale` 统一乘）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    /// 画布宽（离屏对照用参考图的 1536）。
+    pub canvas_w: u32,
+    /// 画布高。
+    pub canvas_h: u32,
+    /// preedit 条左边界。
+    pub preedit_x: f32,
+    /// preedit 上边界。
+    pub preedit_y: f32,
+    /// preedit 条宽。
+    pub preedit_w: f32,
+    /// 候选条左边界（比 preedit 更靠左，实测 154 vs 163）。
+    pub cand_x: f32,
+    /// 候选条上边界。
+    pub cand_y: f32,
+    /// 候选条宽（实测比 preedit 宽 105px）。
+    pub cand_w: f32,
+    /// 条高。
+    pub pill_h: f32,
+    /// 胶囊圆角 = 条高 / 2（参考图是全圆角胶囊）。
+    pub radius: f32,
+    /// 条内左边距（高亮块起点）。
+    pub pad_left: f32,
+    /// 一个候选项占的宽度。
+    pub item_w: f32,
+    /// 高亮块相对条上下各缩进的量。
+    pub highlight_inset: f32,
+    /// 正文字号。
+    pub font_size: f32,
+    /// 序号字号。
+    pub index_size: f32,
+    /// 首页候选数。
+    pub items: usize,
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self {
+            canvas_w: 1536,
+            canvas_h: 1024,
+            preedit_x: 163.0,
+            preedit_y: 385.0,
+            preedit_w: 1161.0,
+            cand_x: 154.0,
+            cand_y: 476.0,
+            cand_w: 1266.0,
+            pill_h: 70.0,
+            radius: 35.0,
+            pad_left: 18.0,
+            item_w: 133.0,
+            highlight_inset: 6.0,
+            font_size: 34.0,
+            index_size: 24.0,
+            items: 8,
+        }
+    }
+}
+
+impl Geometry {
+    /// 按倍率缩放（分数缩放时由 `wp_fractional_scale_v1` 决定）。
+    ///
+    /// 只缩放几何、不缩放字号之外的东西：字号必须**跟着一起放大**，
+    /// 否则 150% 屏上字会糊（Spec 阶段 7 任务 3 的验收就是这条）。
+    #[must_use = "返回的是缩放后的几何"]
+    pub fn scaled(self, k: f32) -> Self {
+        Self {
+            canvas_w: (self.canvas_w as f32 * k) as u32,
+            canvas_h: (self.canvas_h as f32 * k) as u32,
+            preedit_x: self.preedit_x * k,
+            preedit_y: self.preedit_y * k,
+            preedit_w: self.preedit_w * k,
+            cand_x: self.cand_x * k,
+            cand_y: self.cand_y * k,
+            cand_w: self.cand_w * k,
+            pill_h: self.pill_h * k,
+            radius: self.radius * k,
+            pad_left: self.pad_left * k,
+            item_w: self.item_w * k,
+            highlight_inset: self.highlight_inset * k,
+            font_size: self.font_size * k,
+            index_size: self.index_size * k,
+            items: self.items,
+        }
+    }
+}
+
+/// 画一条圆角胶囊。
+fn pill(surface: &mut Surface, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color) {
+    // 用 RoundedRect 而不是"圆 + 矩形"拼：参考图的胶囊两端是标准圆角，
+    // 拼出来的接缝在分数缩放下会露出 1px 台阶。
+    let radii = Radii::uniform(r.max(0.5));
+    let Some(rr) = RoundedRect::from_xywh(x, y, w, h, radii) else {
+        return;
+    };
+    let Some(mut pb) = PathBuilder::new() else {
+        return;
+    };
+    pb.push_rrect(rr);
+    let Some(path) = pb.finish() else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(fill);
+    surface.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
+}
+
+/// 画一段文字，返回它占的宽度（用来排下一项）。
+#[allow(clippy::too_many_arguments)]
+fn text(
+    fs: &mut FontSystem,
+    cache: &mut SwashCache,
+    surface: &mut Surface,
+    x: f32,
+    baseline: f32,
+    content: &str,
+    size: f32,
+    color: Color,
+    family: &str,
+) -> f32 {
+    let mut buf = Buffer::new(fs, Metrics::new(size * 1.5, size));
+    let attrs = Attrs::new()
+        .family(Family::Name(family))
+        .color(color)
+        .size(size);
+    buf.set_text(fs, content, &attrs, Shaping::Advanced, None);
+    buf.shape_until_scroll(fs, false);
+    let mut advance = 0.0f32;
+    for run in buf.layout_runs() {
+        for glyph in run.glyphs {
+            let ph = glyph.physical((x, baseline - f64::from(run.line_y) as f32), 1.0);
+            let Some(image) = cache.get_image(fs, ph.cache_key).as_ref() else {
+                continue;
+            };
+            let plane = &image.plane;
+            if plane.width == 0 || plane.height == 0 {
+                continue;
+            }
+            let gx = ph.x + image.x;
+            let gy = ph.y - image.y;
+            let stride = usize::from(plane.stride);
+            for row in 0..usize::from(plane.height) {
+                let py = gy + row as i32;
+                if py < 0 || py >= surface.height() as i32 {
+                    continue;
+                }
+                for col in 0..usize::from(plane.width) {
+                    let px = gx + col as i32;
+                    if px < 0 || px >= surface.width() as i32 {
+                        continue;
+                    }
+                    let a = plane.data[row * stride + col] as f32 / 255.0;
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let dst = &mut surface.pixels_mut()
+                        [(py as usize) * surface.width() + (px as usize)];
+                    let src = color.premultiply();
+                    let da = 1.0 - a;
+                    let r = src.red() * a + dst.red() * da;
+                    let g = src.green() * a + dst.green() * da;
+                    let b = src.blue() * a + dst.blue() * da;
+                    *dst = tiny_skia::PremultipliedColorU8::from_rgba_f32s(r, g, b, 1.0)
+                        .unwrap_or(*dst);
+                }
+            }
+            let right = (px_right(&ph, image)) as f32;
+            advance = advance.max(right - x);
+        }
+    }
+    advance
+}
+
+/// 字形右边界。抽出来是为了让 `text` 里那串坐标加法只出现一次。
+fn px_right(ph: &cosmic_text::PhysicalGlyph, image: &cosmic_text::SwashImage) -> i32 {
+    ph.x + image.x + i32::try_from(image.plane.width).unwrap_or(i32::MAX)
+}
+
+/// 离屏渲染一帧候选窗（preedit 条 + 候选条），返回 tiny-skia surface。
+///
+/// `candidates` 顺序就是首页顺序，第 0 项按参考图画成实心高亮块。
+/// 图标（键盘、齿轮、下拉箭头）先画成最简几何：形状对了，细节等阶段 7 的
+/// 图标资源决策（`docs/phase-6.md` §6 风险点 5）定下来再补。
+pub fn render(
+    fs: &mut FontSystem,
+    cache: &mut SwashCache,
+    theme: &Theme,
+    geom: Geometry,
+    preedit: &str,
+    lang: &str,
+    candidates: &[String],
+) -> Option<Surface> {
+    let mut surface = Surface::new(geom.canvas_w, geom.canvas_h)?;
+    surface.fill(theme.canvas_bg);
+    pill(
+        &mut surface,
+        geom.preedit_x,
+        geom.preedit_y,
+        geom.preedit_w,
+        geom.pill_h,
+        geom.radius,
+        theme.preedit_bg,
+    );
+    pill(
+        &mut surface,
+        geom.cand_x,
+        geom.cand_y,
+        geom.cand_w,
+        geom.pill_h,
+        geom.radius,
+        theme.candidate_bg,
+    );
+
+    let base = geom.preedit_y + geom.pill_h * 0.68;
+    text(
+        fs,
+        cache,
+        &mut surface,
+        geom.preedit_x + geom.pad_left * 2.0,
+        base,
+        preedit,
+        geom.font_size,
+        theme.text,
+        "Noto Sans CJK SC",
+    );
+    // 光标竖线：参考图里 preedit 文本右端紧贴一条 2px 亮线。
+    let caret_x = geom.preedit_x
+        + geom.pad_left * 2.0
+        + measure(fs, cache, preedit, geom.font_size, "Noto Sans CJK SC");
+    stroke_line(
+        &mut surface,
+        caret_x,
+        geom.preedit_y + 14.0,
+        caret_x,
+        geom.preedit_y + geom.pill_h - 14.0,
+        2.0,
+        theme.text,
+    );
+
+    // 右端语言按钮。
+    let btn_w = geom.font_size * 3.2;
+    let btn_x = geom.preedit_x + geom.preedit_w - btn_w - geom.pad_left;
+    pill(
+        &mut surface,
+        btn_x,
+        geom.preedit_y + 10.0,
+        btn_w,
+        geom.pill_h - 20.0,
+        (geom.pill_h - 20.0) / 2.0,
+        theme.lang_button_bg,
+    );
+    text(
+        fs,
+        cache,
+        &mut surface,
+        btn_x + 16.0,
+        base,
+        lang,
+        geom.index_size,
+        theme.text,
+        "Noto Sans CJK SC",
+    );
+
+    // 候选项。
+    let cbase = geom.cand_y + geom.pill_h * 0.68;
+    let hl_h = geom.pill_h - geom.highlight_inset * 2.0;
+    for (i, word) in candidates.iter().take(geom.items).enumerate() {
+        let x = geom.cand_x + geom.pad_left + geom.item_w * i as f32;
+        let selected = i == 0;
+        if selected {
+            pill(
+                &mut surface,
+                x,
+                geom.cand_y + geom.highlight_inset,
+                geom.item_w - 6.0,
+                hl_h,
+                hl_h / 2.0,
+                theme.highlight,
+            );
+        }
+        let fg = if selected {
+            theme.on_highlight
+        } else {
+            theme.muted
+        };
+        text(
+            fs,
+            cache,
+            &mut surface,
+            x + 14.0,
+            cbase,
+            &(i + 1).to_string(),
+            geom.index_size,
+            fg,
+            "Noto Sans CJK SC",
+        );
+        text(
+            fs,
+            cache,
+            &mut surface,
+            x + 44.0,
+            cbase,
+            word,
+            geom.font_size,
+            if selected {
+                theme.on_highlight
+            } else {
+                theme.text
+            },
+            "Noto Sans CJK SC",
+        );
+    }
+
+    // 右端：分隔线 + 翻页箭头 + 键盘/齿轮图标位。
+    let right_x = geom.cand_x + geom.pad_left + geom.item_w * geom.items as f32 + 12.0;
+    stroke_line(
+        &mut surface,
+        right_x,
+        geom.cand_y + 18.0,
+        right_x,
+        geom.cand_y + geom.pill_h - 18.0,
+        2.0,
+        theme.border,
+    );
+    text(
+        fs,
+        cache,
+        &mut surface,
+        right_x + 18.0,
+        cbase,
+        "<   >",
+        geom.index_size,
+        theme.muted,
+        "Noto Sans CJK SC",
+    );
+    Some(surface)
+}
+
+/// 量一段文字的宽度（不画出来）。光标位置与截断都要用它。
+pub fn measure(
+    fs: &mut FontSystem,
+    cache: &mut SwashCache,
+    content: &str,
+    size: f32,
+    family: &str,
+) -> f32 {
+    let mut buf = Buffer::new(fs, Metrics::new(size * 1.5, size));
+    let attrs = Attrs::new().family(Family::Name(family)).size(size);
+    buf.set_text(fs, content, &attrs, Shaping::Advanced, None);
+    buf.shape_until_scroll(fs, false);
+    let mut w = 0.0;
+    for run in buf.layout_runs() {
+        for glyph in run.glyphs {
+            let ph = glyph.physical((0.0, 0.0), 1.0);
+            if let Some(image) = cache.get_image(fs, ph.cache_key).as_ref() {
+                w = w.max((ph.x + image.x + i32::try_from(image.plane.width).unwrap_or(0)) as f32);
+            }
+        }
+    }
+    w
+}
+
+/// 画一条竖线（分隔线与光标）。
+fn stroke_line(surface: &mut Surface, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: Color) {
+    let Some(mut pb) = PathBuilder::new() else {
+        return;
+    };
+    pb.move_to(x0 - w / 2.0, y0);
+    pb.line_to(x0 + w / 2.0, y0);
+    pb.line_to(x1 + w / 2.0, y1);
+    pb.line_to(x1 - w / 2.0, y1);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        surface.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_request_carries_a_copyable_page() {
+        let req = LayoutRequest {
+            page: CandidatePage::EMPTY,
+            show_comment: true,
+        };
+        let same = req;
+        assert_eq!(same.page.len, 0);
+        assert!(same.show_comment);
+    }
+
+    #[test]
+    fn themes_are_distinct_and_geometry_matches_the_reference() {
+        let all = Theme::all();
+        assert_eq!(all.len(), 3);
+        assert_ne!(all[0].highlight, all[1].highlight);
+        let g = Geometry::default();
+        // 参考图实测：候选条比 preedit 条宽，且左边界更靠左。
+        assert!(g.cand_w > g.preedit_w);
+        assert!(g.cand_x < g.preedit_x);
+        // 两条不重叠：候选条上边界在 preedit 条之下。
+        assert!(g.cand_y > g.preedit_y + g.pill_h - 10.0);
+    }
+
+    #[test]
+    fn scaling_multiplies_every_linear_dimension() {
+        let g = Geometry::default().scaled(1.5);
+        let base = Geometry::default();
+        assert!((g.pill_h - base.pill_h * 1.5).abs() < 1e-3);
+        assert!((g.font_size - base.font_size * 1.5).abs() < 1e-3);
+        assert_eq!(g.items, base.items);
+    }
+}

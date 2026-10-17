@@ -93,3 +93,28 @@
    渲染要排到事件循环的**下一轮**（calloop 的 periodic/timer 通道），并且 buffer 尺寸按最大值预分配。
 5. 三张参考图都有**图标**（月牙/心形 logo、键盘、齿轮、下拉箭头）。图标资源从哪来 Spec 没说：
    自绘（tiny-skia 路径）还是引一套图标字体/SVG？这是阶段 7 的决策点，到那一步会带着选项来问。
+
+## 7. 渲染草稿与 API 事实（2026-10-17 本轮）
+
+第一版 `ime-ui` 渲染器写完编译失败 17 处，已退回骨架，草稿存在
+`docs/drafts/ime-ui-render.rs.txt`（**不参与编译**，几何与配色部分是可用的）。
+失败原因不是逻辑，是我对两个库的当前 API 判断错了 —— 记下来，下次别再猜：
+
+| 我以为 | 实际（本轮编译器给的） |
+|---|---|
+| `tiny_skia::Surface` | 0.12 里没有 `Surface`（连同 `Radii`/`RoundedRect` 一起 unresolved），要按 0.12 的真实导出名重写 |
+| `PathBuilder::new()` 返回 `Option` | 0.12 直接返回 `PathBuilder` |
+| `Attrs::new().size(f32)` | cosmic-text 0.17 的 `Attrs` **没有** `size()`，字号要走别的路径 |
+| `SwashImage { plane, x, y }` | 这三个字段都不存在，位图访问要先读 `swash::Image` 的真实定义 |
+| `PremultipliedColorU8::from_rgba_f32s` | 不存在 |
+| `cosmic_text::Color` == `tiny_skia::Color` | 两个不同类型，`Attrs::color()` 收前者、`Paint::set_color()` 收后者，要显式换算 |
+| `const fn rgb()` 里能调 `Color::from_rgba` | `from_rgba` 不是 const，主题表不能全走 `const`；要么 `static`+`LazyLock`，要么存 u32 现算 |
+
+**下一步做法（不靠猜的那条）**：先 `cargo doc -p tiny-skia -p cosmic-text --no-deps` 或直接读
+`~/.cargo/registry/.../tiny-skia-0.12/src/pixmap.rs`、`cosmic-text-0.17.2/src/swash.rs` 的真实签名，
+把"取字形位图 → 混合进目标缓冲"这一段先写成一个 20 行的最小可编译 spike（只画一个"你"字），
+确认 API 之后再套 §3 的实测几何。参考图对照用的离屏 PNG 输出走 `Surface`/`Pixmap` 的
+`encode_png`（若 0.12 无该函数则手写 PPM，别引新依赖）。
+
+**已确认能用的部分**：依赖都能编译（`cargo build -p ime-ui -p ime-frontend-wayland` 53s 通过），
+`Theme`/`Geometry` 的实测数值与三套配色（§3）不依赖任何 API，草稿里可直接搬。
