@@ -40,6 +40,7 @@ pub mod search;
 pub mod segment;
 pub mod syllable;
 pub mod syllable_table;
+pub mod typo;
 
 pub use bigram::Bigram;
 pub use buffer::InlineStr;

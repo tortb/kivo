@@ -25,6 +25,7 @@ use ime_core::lattice::MAX_INPUT_BYTES;
 use ime_core::output::EngineOutput;
 use ime_core::prefix::KeyPrefixes;
 use ime_core::score::{Cost, Score, DEFAULT_BOUNDARY_COST};
+use ime_core::typo::{TypoConfig, TypoTable};
 
 /// 一条样例：连打拼音 → 期望首选文本。
 pub const GOLDEN: &[(&str, &str)] = &[
@@ -441,24 +442,38 @@ fn top1_with(
     boundary: Cost,
     bigram: Option<&Bigram>,
 ) -> String {
-    top1_arm(dict, prefixes, pinyin, boundary, bigram, None, false)
+    top1_arm(
+        dict,
+        prefixes,
+        pinyin,
+        Arm {
+            boundary,
+            bigram,
+            ..Arm::default()
+        },
+    )
 }
 
-/// 简拼打开的那一路（决策 D24 的第 ② 条口径要用它量标准侧掉幅）。
-fn top1_initials(
+/// 按开关组合装配：`initials` 是简拼（决策 D24）、`typo` 是容错（决策 D22）。
+/// 两个都 false 时就是阶段 3 + 可选模糊音那条路。
+fn top1_switches(
     dict: &Dict,
     prefixes: &KeyPrefixes,
     fuzzy: Option<&FuzzyTable>,
+    initials: bool,
+    typo: Option<&TypoTable>,
     pinyin: &str,
 ) -> String {
     top1_arm(
         dict,
         prefixes,
         pinyin,
-        DEFAULT_BOUNDARY_COST,
-        None,
-        fuzzy,
-        true,
+        Arm {
+            fuzzy,
+            initials,
+            typo,
+            ..Arm::default()
+        },
     )
 }
 
@@ -468,7 +483,7 @@ fn top1_initials(
 /// 约束的是模糊音。简拼往格里加边，所以它自己那份代价得单独量，而且要按最坏装配量：
 /// 既测"只开简拼"，也测"简拼 + 默认两组模糊音"。基线始终是同一个（阶段 3 那条路）。
 #[test]
-fn initials_on_stays_inside_the_standard_regression_line() {
+fn new_switches_stay_inside_the_standard_regression_line() {
     let Some(path) = real_dict() else {
         println!("未验证：build/zh-rime-ice.ridx 不存在，跳过简拼标准侧对照");
         return;
@@ -477,6 +492,8 @@ fn initials_on_stays_inside_the_standard_regression_line() {
     let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
     let total = GOLDEN.len();
     let table = FuzzyTable::new(&fuzzy_two_groups(ime_core::fuzzy::DEFAULT_PENALTY));
+    // 表在循环外建一次：`attach_typo` 存的是引用，放进循环里就活不过 engine 的使用期。
+    let typo_table = TypoTable::new(&TypoConfig::default());
     let base = GOLDEN
         .iter()
         .filter(|&&(pinyin, expect)| {
@@ -485,15 +502,19 @@ fn initials_on_stays_inside_the_standard_regression_line() {
         .count();
     println!("简拼标准侧对照（黄金集 {total} 条，基线 {base}/{total}）：");
 
-    for (label, fuzzy) in [
-        ("简拼开·模糊音关", None),
-        ("简拼开·默认两组模糊音", Some(&table)),
+    for (label, fuzzy, initials, typo) in [
+        ("简拼开·模糊音关", None, true, None),
+        ("容错开·模糊音关", None, false, Some(&typo_table)),
+        ("简拼 + 容错·模糊音关", None, true, Some(&typo_table)),
+        ("模糊音 + 简拼", Some(&table), true, None),
+        ("模糊音 + 容错", Some(&table), false, Some(&typo_table)),
+        ("三个开关全开", Some(&table), true, Some(&typo_table)),
     ] {
         let mut hits = 0usize;
         let mut broken: Vec<(&str, &str)> = Vec::new();
         for &(pinyin, expect) in GOLDEN {
             if top1(&dict, &prefixes, pinyin, DEFAULT_BOUNDARY_COST) == expect {
-                if top1_initials(&dict, &prefixes, fuzzy, pinyin) == expect {
+                if top1_switches(&dict, &prefixes, fuzzy, initials, typo, pinyin) == expect {
                     hits += 1;
                 } else {
                     broken.push((pinyin, expect));
@@ -515,30 +536,55 @@ fn initials_on_stays_inside_the_standard_regression_line() {
     }
 }
 
+/// 一条度量臂的装配。
+///
+/// 放在一个结构体里而不是当参数一个个传，是因为 `top1_arm` 到 8 个参数会踩 clippy 的
+/// `too_many_arguments`：加 `#[allow]` 是把规则关掉，不是把问题修掉，而这里真正想说的
+/// 本来就是"一套装配"而不是八个散装的值。
+#[derive(Clone, Copy)]
+struct Arm<'a> {
+    /// 切分点代价（`boundary_cost_scan` 要扫它）。
+    boundary: Cost,
+    /// 上下文模型；`None` = unigram-only。
+    bigram: Option<&'a Bigram>,
+    /// 模糊音表；`None` = 关。
+    fuzzy: Option<&'a FuzzyTable>,
+    /// 简拼开关（决策 D24）。
+    initials: bool,
+    /// 容错表；`None` = 关（决策 D22）。
+    typo: Option<&'a TypoTable>,
+}
+
+impl Default for Arm<'static> {
+    /// 全关 = 阶段 3 那条路。
+    fn default() -> Self {
+        Self {
+            boundary: DEFAULT_BOUNDARY_COST,
+            bigram: None,
+            fuzzy: None,
+            initials: false,
+            typo: None,
+        }
+    }
+}
+
 /// 真正干活的那条路：两个可选装配（bigram / 模糊音）都能挂上去，简拼是一个开关。
 ///
 /// 两个参数都传 `None`、简拼传 `false` 时，走的就是阶段 3 已验收的那条路径，一行都不多 ——
 /// 标量扫描要的比较必须是"同一条路只多挂一个东西"，否则数字没法归因。
-fn top1_arm(
-    dict: &Dict,
-    prefixes: &KeyPrefixes,
-    pinyin: &str,
-    boundary: Cost,
-    bigram: Option<&Bigram>,
-    fuzzy: Option<&FuzzyTable>,
-    initials: bool,
-) -> String {
+fn top1_arm(dict: &Dict, prefixes: &KeyPrefixes, pinyin: &str, arm: Arm<'_>) -> String {
     let cfg = EngineConfig {
         score: Score {
-            boundary_cost: boundary,
+            boundary_cost: arm.boundary,
             ..Score::default()
         },
         ..EngineConfig::default()
     };
     let mut engine = PinyinEngine::with_config(dict, prefixes, cfg);
-    engine.attach_bigram(bigram);
-    engine.attach_fuzzy(fuzzy);
-    engine.attach_initials(initials);
+    engine.attach_bigram(arm.bigram);
+    engine.attach_fuzzy(arm.fuzzy);
+    engine.attach_initials(arm.initials);
+    engine.attach_typo(arm.typo);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(KeyEvent::press(Key::from_char(c), Modifiers::NONE, 0));
@@ -806,14 +852,15 @@ fn fuzzy_penalty_scan_on_standard_golden() {
             let mut broken: Vec<(&str, &str, String)> = Vec::new();
             let mut fixed = 0usize;
             for (&(pinyin, expect), was) in GOLDEN.iter().zip(&baseline) {
+                // 惩罚扫描只动模糊音这一个变量，简拼与容错都保持关掉。
                 let now = top1_arm(
                     &dict,
                     &prefixes,
                     pinyin,
-                    DEFAULT_BOUNDARY_COST,
-                    None,
-                    Some(&table),
-                    false, // 惩罚扫描只动模糊音这一个变量，简拼保持关掉
+                    Arm {
+                        fuzzy: Some(&table),
+                        ..Arm::default()
+                    },
                 );
                 let ok = now == expect;
                 hits += usize::from(ok);

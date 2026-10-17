@@ -33,6 +33,7 @@ use ime_core::lattice::MAX_INPUT_BYTES;
 use ime_core::output::EngineOutput;
 use ime_core::prefix::KeyPrefixes;
 use ime_core::score::Cost;
+use ime_core::typo::{TypoConfig, TypoTable};
 
 /// `(打错的, 标准拼音, 期望首选文本, 组别)`。
 ///
@@ -187,12 +188,13 @@ fn pool(
     pinyin: &str,
     fuzzy: Option<&FuzzyTable>,
 ) -> Vec<String> {
-    pool_arm(dict, prefixes, pinyin, fuzzy, false)
+    pool_arm(dict, prefixes, pinyin, fuzzy, false, None)
 }
 
-/// 真正打字的两条装配：`fuzzy` 是模糊音表，`initials` 是简拼开关（决策 D24）。
+/// 真正打字的那条路：`fuzzy` 是模糊音表，`initials` 是简拼开关（决策 D24），
+/// `typo` 是容错表开关（决策 D22）。
 ///
-/// 两个都关掉走的就是阶段 3 那条路 —— 红线对比必须在同一个函数里翻开关，
+/// 三个都关掉走的就是阶段 3 那条路 —— 红线对比必须在同一个函数里翻开关，
 /// 否则"两套口径"会让差异没法归因。
 fn pool_arm(
     dict: &Dict,
@@ -200,10 +202,12 @@ fn pool_arm(
     pinyin: &str,
     fuzzy: Option<&FuzzyTable>,
     initials: bool,
+    typo: Option<&TypoTable>,
 ) -> Vec<String> {
     let mut engine = PinyinEngine::new(dict, prefixes);
     engine.attach_fuzzy(fuzzy);
     engine.attach_initials(initials);
+    engine.attach_typo(typo);
     let mut out = EngineOutput::passthrough();
     for c in pinyin.chars() {
         out = engine.process_key(letter(c));
@@ -334,15 +338,16 @@ fn hit_first(
     fuzzy: Option<&FuzzyTable>,
     groups: &[char],
 ) -> (usize, usize, Vec<String>) {
-    hit_first_arm(dict, prefixes, fuzzy, false, groups)
+    hit_first_arm(dict, prefixes, fuzzy, false, None, groups)
 }
 
-/// 同上，`initials` 翻简拼开关（决策 D24）。
+/// 同上，`initials` 翻简拼开关（决策 D24）、`typo` 装容错表（决策 D22）。
 fn hit_first_arm(
     dict: &Dict,
     prefixes: &KeyPrefixes,
     fuzzy: Option<&FuzzyTable>,
     initials: bool,
+    typo: Option<&TypoTable>,
     groups: &[char],
 ) -> (usize, usize, Vec<String>) {
     let mut hit = 0usize;
@@ -353,7 +358,7 @@ fn hit_first_arm(
             continue;
         }
         total += 1;
-        let first = pool_arm(dict, prefixes, typed, fuzzy, initials)
+        let first = pool_arm(dict, prefixes, typed, fuzzy, initials, typo)
             .first()
             .cloned()
             .unwrap_or_default();
@@ -385,7 +390,7 @@ fn initials_open_rescues_the_abbreviation_group() {
     let groups = ['a'];
 
     let (hit_off, total, _) = hit_first(&dict, &prefixes, None, &groups);
-    let (hit_on, _, misses) = hit_first_arm(&dict, &prefixes, None, true, &groups);
+    let (hit_on, _, misses) = hit_first_arm(&dict, &prefixes, None, true, None, &groups);
     println!("简拼 `a` 组（{total} 条，模糊音关）：关 {hit_off}/{total} → 开 {hit_on}/{total}");
     for m in &misses {
         println!("  ✗ {m}");
@@ -528,5 +533,74 @@ fn fuzzy_penalty_scan() {
             );
         }
         println!();
+    }
+}
+
+/// 容错接线（§4 第 4 项，决策 D22 = 受限编辑距离）在 `g`（换位）与 `k`（邻键/漏打/多打）
+/// 两组上的成绩，以及**三个开关全开**时 110 条的合并数字。
+///
+/// # 断言什么、不断言什么
+///
+/// 断言的是"打开容错不许比关掉更差"（逐组 `on >= off`）—— 违反它就说明容错在往格子里
+/// 塞垃圾边、把正确路径挤掉了，那是要当场炸的结构性问题。
+/// **不**断言 Spec 的 ≥80% 线：那条线现在还没到，写进断言只会变成一个常年红的用例；
+/// 它的真实数字打印在这里，并记进 `docs/phase-4.md` §11 的验收清单。
+#[test]
+fn typo_open_rescues_the_typo_groups_and_reports_the_combined_line() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过容错度量");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+    let defaults = FuzzyTable::new(&FuzzyConfig::default());
+    // 默认装配：换位 + 最常见邻键开，漏打/多打关（Spec 任务 3 的默认值）。
+    let typo = TypoTable::new(&TypoConfig::default());
+
+    for group in ['g', 'k'] {
+        let groups = [group];
+        let (off, total, _) = hit_first(&dict, &prefixes, None, &groups);
+        let (on, _, misses) = hit_first_arm(&dict, &prefixes, None, false, Some(&typo), &groups);
+        println!("容错 `{group}` 组（{total} 条，模糊音关）：关 {off}/{total} → 开 {on}/{total}");
+        for m in &misses {
+            println!("  ✗ {m}");
+        }
+        assert!(
+            on >= off,
+            "组 `{group}` 打开容错后反而更差（{off} → {on}）：纠正在挤掉正确路径"
+        );
+    }
+
+    // 分档定位：三个开关两两组合各跑一遍 110 条。合并档如果反而比单开差，
+    // 病灶就在"非标准区（模糊变体 + 简拼 + 容错共用 32 槽）被挤占"——
+    // 与 D21 那次标准区被挤占是同一类结构问题，只是换了格子。
+    println!("110 条分档（装配逐项加上去，模糊音固定为默认两组）：");
+    for (label, ini, typ) in [
+        ("只开模糊音", false, None),
+        ("模糊音 + 简拼", true, None),
+        ("模糊音 + 容错", false, Some(&typo)),
+        ("三个开关全开", true, Some(&typo)),
+    ] {
+        let (h, t, _) = hit_first_arm(&dict, &prefixes, Some(&defaults), ini, typ, &GROUPS);
+        println!(
+            "  {label:<16} {h}/{t} = {:.1}%",
+            100.0 * h as f64 / t as f64
+        );
+    }
+
+    let (hit, total, misses) = hit_first_arm(
+        &dict,
+        &prefixes,
+        Some(&defaults),
+        true,
+        Some(&typo),
+        &GROUPS,
+    );
+    println!(
+        "三开关全开·{total} 条合并档：{hit}/{total} = {:.1}%（Spec 的线是 80%）",
+        100.0 * hit as f64 / total as f64
+    );
+    for m in &misses {
+        println!("  ✗ {m}");
     }
 }

@@ -41,6 +41,7 @@ use crate::output::{EngineOutput, Preedit};
 use crate::prefix::KeyPrefixes;
 use crate::score::{NoContext, Score};
 use crate::search::{BestPath, Search, SearchParams};
+use crate::typo::TypoTable;
 
 /// 候选池容量：整句最优一条 + 位置 0 出发的全部边（格子的硬上限）。
 pub const MAX_CANDIDATES: usize = MAX_EDGES_PER_POS + 1;
@@ -196,6 +197,9 @@ pub struct PinyinEngine<'a> {
     /// 模糊音表；`None` = 模糊音关闭（每个跨度只查一次表，所有边惩罚为 0）。
     /// 这是 Spec 阶段 4 回归红线的开关：摘掉表就必须逐比特回到阶段 3 的行为。
     fuzzy: Option<&'a FuzzyTable>,
+    /// 容错表；`None` = 容错关闭（切不出音节的跨度直接跳过）。
+    /// 口径与 `fuzzy` 同构：新能力一律 attach 门控（决策 D22 + D24）。
+    typo: Option<&'a TypoTable>,
     cfg: EngineConfig,
     score: Score,
     input: InlineStr<MAX_INPUT_BYTES>,
@@ -229,6 +233,7 @@ impl<'a> PinyinEngine<'a> {
             prefixes,
             bigram: None,
             fuzzy: None,
+            typo: None,
             cfg,
             score: cfg.score,
             input: InlineStr::EMPTY,
@@ -273,6 +278,20 @@ impl<'a> PinyinEngine<'a> {
     #[must_use = "查询结果需要被使用"]
     pub fn fuzzy(&self) -> Option<&FuzzyTable> {
         self.fuzzy
+    }
+
+    /// 装上（或摘掉）容错表：阶段 4 任务 3 的装配点，口径与 [`Self::attach_fuzzy`] 一致。
+    ///
+    /// 表在构造期建好（[`crate::typo::TypoTable::new`]），装配只是存一个引用。
+    /// `None` 时切不出音节的跨度照旧跳过 ⇒ 与接线前逐比特一致。
+    pub fn attach_typo(&mut self, typo: Option<&'a TypoTable>) {
+        self.typo = typo;
+    }
+
+    /// 当前是否装了容错表。
+    #[must_use = "查询结果需要被使用"]
+    pub fn typo(&self) -> Option<&TypoTable> {
+        self.typo
     }
 
     /// 装上简拼跨度（阶段 4 任务 4 的装配点，决策 D24 = attach 门控）。
@@ -570,18 +589,19 @@ impl PinyinEngine<'_> {
         self.input.clear();
         if let Ok(s) = core::str::from_utf8(&local[..n]) {
             if self.input.set_str(s) {
-                let (dict, prefixes, fuzzy) = (self.dict, self.prefixes, self.fuzzy);
+                let (dict, prefixes, fuzzy, typo) =
+                    (self.dict, self.prefixes, self.fuzzy, self.typo);
                 self.lattice
-                    .rebuild(dict, prefixes, self.input.as_bytes(), fuzzy);
+                    .rebuild(dict, prefixes, self.input.as_bytes(), fuzzy, typo);
                 self.refresh();
             }
         }
     }
 
     fn extend_and_refresh(&mut self) {
-        let (dict, prefixes, fuzzy) = (self.dict, self.prefixes, self.fuzzy);
+        let (dict, prefixes, fuzzy, typo) = (self.dict, self.prefixes, self.fuzzy, self.typo);
         self.lattice
-            .extend(dict, prefixes, self.input.as_bytes(), fuzzy);
+            .extend(dict, prefixes, self.input.as_bytes(), fuzzy, typo);
         self.refresh();
     }
 

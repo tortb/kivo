@@ -48,6 +48,7 @@ use crate::prefix::KeyPrefixes;
 use crate::score::Cost;
 use crate::syllable::{self, SylId};
 use crate::syllable_table::MAX_SYLLABLE_BYTES;
+use crate::typo::{TypoTable, MAX_CORRECTIONS};
 
 /// 格子能容纳的最大输入长度（字节），与 `Preedit` 的容量一致。
 pub const MAX_INPUT_BYTES: usize = MAX_PREEDIT_BYTES;
@@ -214,6 +215,9 @@ struct Ctxt<'a> {
     /// 模糊变体表；`None` = 模糊音关闭，此时每个跨度只做一次查表，
     /// 所有边的 `penalty` 恒为 0 —— 这就是 Spec"关掉模糊音必须逐条等于阶段 3"的实现口径。
     fuzzy: Option<&'a FuzzyTable>,
+    /// 容错表（决策 D22 = 受限编辑距离）；`None` = 容错关闭，此时**切不出音节的跨度直接跳过**，
+    /// 与接线前逐比特一致。口径与 `fuzzy` 同构：新能力一律 attach 门控（决策 D24 定下的通则）。
+    typo: Option<&'a TypoTable>,
 }
 
 /// 一个待展开的候选跨度：`[start..end)`，由前缀 `prev` 之后接上音节 `last` 拼成。
@@ -222,9 +226,10 @@ struct Span {
     start: u8,
     end: usize,
     prev: State,
-    /// 这一格要试的音节 id：可以是打出来的原样，也可以是它的模糊变体。
+    /// 这一格要试的音节 id：可以是打出来的原样，也可以是它的模糊变体或容错纠正结果。
     last: SylId,
-    /// `prev` 已累计的惩罚 + 本次变体的惩罚；0 表示这条键全是标准拼音。
+    /// **本跨度**的额外惩罚：标准与模糊都是 0，容错纠正是换位/邻键/漏打那一档的分数。
+    /// `expand` 把它与 `prev` 已累计的、以及模糊变体分一起加成最终 `Edge.penalty`。
     penalty: Cost,
 }
 
@@ -395,9 +400,10 @@ impl Lattice {
         prefixes: &KeyPrefixes,
         buf: &[u8],
         fuzzy: Option<&FuzzyTable>,
+        typo: Option<&TypoTable>,
     ) -> ExtendStats {
         self.clear();
-        let mut stats = self.extend(dict, prefixes, buf, fuzzy);
+        let mut stats = self.extend(dict, prefixes, buf, fuzzy, typo);
         stats.rebuilt = true;
         stats
     }
@@ -415,14 +421,16 @@ impl Lattice {
         prefixes: &KeyPrefixes,
         buf: &[u8],
         fuzzy: Option<&FuzzyTable>,
+        typo: Option<&TypoTable>,
     ) -> ExtendStats {
         if self.dirty {
-            return self.rebuild(dict, prefixes, buf, fuzzy);
+            return self.rebuild(dict, prefixes, buf, fuzzy, typo);
         }
         let ctx = Ctxt {
             dict,
             prefixes,
             fuzzy,
+            typo,
         };
         let target = buf.len().min(MAX_INPUT_BYTES);
         let mut stats = ExtendStats::default();
@@ -454,40 +462,58 @@ impl Lattice {
             self.fuzzy_edge_count[end] = 0;
             for len in 1..=MAX_SYLLABLE_BYTES.min(end) {
                 let p = end - len;
-                let Some(typed) = syllable_of(&buf[p..end]) else {
-                    continue;
-                };
-                // p 处的空状态：词可以从这里白手起家。
-                self.expand(
-                    &ctx,
-                    Span {
-                        start: p as u8,
-                        end,
-                        prev: State::EMPTY,
-                        last: typed,
-                        penalty: 0.0,
+                // 这一段先按**合法音节**算；切不出来时才轮到容错（决策 D22 = 受限编辑距离）：
+                // 至多带 [`MAX_CORRECTIONS`] 条"一处编辑之内的合法音节"，选哪条上屏交给搜索层
+                // 按代价判，格子不替词库拍板。定长数组放栈上 ⇒ 按键路径仍然零堆分配。
+                let mut offers = [(0u16, 0.0f32); MAX_CORRECTIONS];
+                let n = match syllable_of(&buf[p..end]) {
+                    Some(id) => {
+                        offers[0] = (id, 0.0);
+                        1
+                    }
+                    None => match ctx.typo {
+                        Some(table) => {
+                            let c = table.corrections(&buf[p..end]);
+                            offers[..c.count()].copy_from_slice(c.items());
+                            c.count()
+                        }
+                        // 容错没 attach ⇒ 与接线前逐比特一致：这一格直接跳过，一次查表都不发。
+                        None => 0,
                     },
-                    &mut stats,
-                );
-                // p 处已有的前缀状态：先整列拷出来，避免边写边读同一列。
-                // 两个预算都要拷 —— 模糊派生的前缀接上原样音节之后仍然可能是词。
-                let std_n = usize::from(self.state_count[p]);
-                let fz_n = usize::from(self.fuzzy_state_count[p]);
-                let mut preds = [State::EMPTY; MAX_STATES_PER_POS + MAX_FUZZY_STATES_PER_POS];
-                preds[..std_n].copy_from_slice(&self.states[p][..std_n]);
-                preds[std_n..std_n + fz_n].copy_from_slice(&self.fuzzy_states[p][..fz_n]);
-                for prev in preds[..std_n + fz_n].iter().copied() {
+                };
+                for &(typed, extra) in &offers[..n] {
+                    // p 处的空状态：词可以从这里白手起家。
                     self.expand(
                         &ctx,
                         Span {
-                            start: prev.start,
+                            start: p as u8,
                             end,
-                            prev,
+                            prev: State::EMPTY,
                             last: typed,
-                            penalty: 0.0,
+                            penalty: extra,
                         },
                         &mut stats,
                     );
+                    // p 处已有的前缀状态：先整列拷出来，避免边写边读同一列。
+                    // 两个预算都要拷 —— 模糊派生的前缀接上原样音节之后仍然可能是词。
+                    let std_n = usize::from(self.state_count[p]);
+                    let fz_n = usize::from(self.fuzzy_state_count[p]);
+                    let mut preds = [State::EMPTY; MAX_STATES_PER_POS + MAX_FUZZY_STATES_PER_POS];
+                    preds[..std_n].copy_from_slice(&self.states[p][..std_n]);
+                    preds[std_n..std_n + fz_n].copy_from_slice(&self.fuzzy_states[p][..fz_n]);
+                    for prev in preds[..std_n + fz_n].iter().copied() {
+                        self.expand(
+                            &ctx,
+                            Span {
+                                start: prev.start,
+                                end,
+                                prev,
+                                last: typed,
+                                penalty: extra,
+                            },
+                            &mut stats,
+                        );
+                    }
                 }
             }
             // 简拼跨度（决策 D24 = attach 门控）：把 `[p..end)` 这段**字母**当首字母序列查引用区。
@@ -586,9 +612,11 @@ impl Lattice {
             None => Variants::identity(span.last),
         };
         for i in 0..variants.count() {
-            let (last, extra) = variants.get(i);
-            // 前驱已累计的惩罚跟着走：`[zhong(标准), guo(变体)]` 这条键只收一次变体分。
-            let penalty = span.prev.penalty + extra;
+            let (last, var_extra) = variants.get(i);
+            // 三段叠加：前驱已累计的 + 本跨度的容错分 + 本次模糊变体分。
+            // `[zhong(标准), guo(变体)]` 只收一次变体分，`shneg`(换位) 接 `huo`(标准)
+            // 只收一次换位分 —— Spec「标准 > 模糊 > 容错」的排序原则就是这一行加法。
+            let penalty = span.prev.penalty + span.penalty + var_extra;
             self.expand_one(
                 ctx,
                 Span {

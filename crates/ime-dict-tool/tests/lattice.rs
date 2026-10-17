@@ -87,7 +87,7 @@ fn all_shape(l: &Lattice) -> Vec<Vec<AllEdgeShape>> {
 fn edges_cover_word_and_single_char_spans() {
     let (path, dict, prefixes) = fixture();
     let mut lat = Box::new(Lattice::new());
-    lat.rebuild(&dict, &prefixes, b"nihao", None);
+    lat.rebuild(&dict, &prefixes, b"nihao", None, None);
 
     // 你好：整条 0→5；你：0→2；好：2→5（"hao" 从第 2 字节起，不是分隔符后的 3）
     let at0 = lat.edges_from(0);
@@ -117,12 +117,12 @@ fn incremental_build_is_identical_to_rebuild() {
     let input = b"nihaozhongguo";
 
     let mut fresh = Box::new(Lattice::new());
-    fresh.rebuild(&dict, &prefixes, input, None);
+    fresh.rebuild(&dict, &prefixes, input, None, None);
 
     // 逐字节推进 = 每次按键只喂一个字符，这正是引擎将走的路径。
     let mut step = Box::new(Lattice::new());
     for i in 1..=input.len() {
-        step.extend(&dict, &prefixes, &input[..i], None);
+        step.extend(&dict, &prefixes, &input[..i], None, None);
     }
     assert_eq!(
         shape(&step),
@@ -132,12 +132,12 @@ fn incremental_build_is_identical_to_rebuild() {
 
     // 退格再打回来：位置 p 的内容只依赖 buf[..p]，所以应当完全复原。
     for i in (0..input.len()).rev() {
-        step.extend(&dict, &prefixes, &input[..i], None);
+        step.extend(&dict, &prefixes, &input[..i], None, None);
     }
     assert_eq!(step.tail(), 0);
     assert!(step.edges_from(0).is_empty(), "清空后不该留边");
     for i in 1..=input.len() {
-        step.extend(&dict, &prefixes, &input[..i], None);
+        step.extend(&dict, &prefixes, &input[..i], None, None);
     }
     assert_eq!(
         shape(&step),
@@ -165,9 +165,9 @@ fn fuzzy_edges_do_not_evict_standard_edges() {
     // 关掉模糊音的那一份是**对照物**：阶段 3 签字的标准区形状就是它，
     // 只比"边还在"比不出"槽位顺序也没被推后"这一层。
     let mut off = Box::new(Lattice::new());
-    off.rebuild(&dict, &prefixes, input, None);
+    off.rebuild(&dict, &prefixes, input, None, None);
     let mut lat = Box::new(Lattice::new());
-    lat.rebuild(&dict, &prefixes, input, Some(&table));
+    lat.rebuild(&dict, &prefixes, input, Some(&table), None);
 
     // (a) 标准整词边还在 `edges_from(0)`。这个访问器只描述标准区，
     //     所以这两句说的就是"变体没往这儿写"：边还在，而且这一格里全是惩罚 0 的边。
@@ -204,7 +204,7 @@ fn fuzzy_edges_do_not_evict_standard_edges() {
     //     而两区各自的到达顺序都是终点升序，所以桶满时两边丢掉的应当是同一批。
     let mut step = Box::new(Lattice::new());
     for i in 1..=input.len() {
-        step.extend(&dict, &prefixes, &input[..i], Some(&table));
+        step.extend(&dict, &prefixes, &input[..i], Some(&table), None);
     }
     assert_eq!(
         all_shape(&step),
@@ -220,7 +220,7 @@ fn fuzzy_edges_do_not_evict_standard_edges() {
 fn apostrophe_blocks_edges_from_crossing_it() {
     let (path, dict, prefixes) = fixture();
     let mut lat = Box::new(Lattice::new());
-    lat.rebuild(&dict, &prefixes, b"ni'hao", None);
+    lat.rebuild(&dict, &prefixes, b"ni'hao", None, None);
     assert!(lat.edges_from(0).iter().any(|e| e.to == 2));
     assert!(lat.edges_from(3).iter().any(|e| e.to == 6));
     assert!(
@@ -236,7 +236,7 @@ fn apostrophe_blocks_edges_from_crossing_it() {
 fn unsegmentable_input_yields_an_empty_lattice_without_panicking() {
     let (path, dict, prefixes) = fixture();
     let mut lat = Box::new(Lattice::new());
-    let stats = lat.rebuild(&dict, &prefixes, b"qqqq", None);
+    let stats = lat.rebuild(&dict, &prefixes, b"qqqq", None, None);
     assert_eq!(lat.edges_from(0).len(), 0);
     assert_eq!(
         stats.lookups, 0,
@@ -252,7 +252,7 @@ fn per_key_lookups_stay_inside_the_derived_bound() {
     let mut lat = Box::new(Lattice::new());
     let input = b"nihaozhongguorenhaoren";
     for i in 1..=input.len() {
-        let stats = lat.extend(&dict, &prefixes, &input[..i], None);
+        let stats = lat.extend(&dict, &prefixes, &input[..i], None, None);
         assert!(
             stats.lookups <= LOOKUP_BOUND,
             "第 {i} 键查了 {} 次表，超出按窗口推导出的上界 {LOOKUP_BOUND}",
@@ -296,7 +296,7 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
     );
     for input in cases {
         let mut fresh = Box::new(Lattice::new());
-        let rebuilt = fresh.rebuild(&dict, &prefixes, input, None);
+        let rebuilt = fresh.rebuild(&dict, &prefixes, input, None, None);
         assert!(rebuilt.rebuilt, "rebuild 必须自报重建");
 
         let mut step = Box::new(Lattice::new());
@@ -306,7 +306,7 @@ fn real_dict_lattice_matches_rebuild_and_stays_inside_budget() {
         let mut prefix_rejects = 0usize;
         let mut dropped_edges = 0usize;
         for i in 1..=input.len() {
-            let stats = step.extend(&dict, &prefixes, &input[..i], None);
+            let stats = step.extend(&dict, &prefixes, &input[..i], None, None);
             max_lookups = max_lookups.max(stats.lookups);
             total_lookups += stats.lookups;
             dropped_states += stats.dropped_states;
