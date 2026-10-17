@@ -16,7 +16,7 @@ use ime_core::buffer::InlineStr;
 use ime_core::dict::Dict;
 use ime_core::engine::ImeEngine;
 use ime_core::engine_impl::PinyinEngine;
-use ime_core::input::{Key, KeyEvent, Modifiers};
+use ime_core::input::{BareModifier, Key, KeyEvent, Modifiers};
 use ime_core::output::{EngineOutput, Preedit};
 use ime_core::prefix::KeyPrefixes;
 use ime_core::CandidatePage;
@@ -103,13 +103,18 @@ impl<E: ImeEngine> MockFrontend<E> {
     }
 
     fn tap_key(&mut self, key: Key, raw: u32, time: u32) {
-        for pressed in [true, false] {
+        self.tap_mods(key, raw, Modifiers::NONE, time);
+    }
+
+    /// 带修饰键状态的一对按下/抬起（Shift 自己就要用 mods=SHIFT 按下、mods=NONE 抬起）。
+    fn tap_mods(&mut self, key: Key, raw: u32, mods: Modifiers, time: u32) {
+        for (pressed, m) in [(true, mods), (false, Modifiers::NONE)] {
             let input = KeyInput {
                 time,
                 raw,
                 pressed,
                 key: Some(key),
-                mods: Modifiers::NONE,
+                mods: m,
             };
             self.requests.extend(self.state.on_key(input));
         }
@@ -311,4 +316,52 @@ fn password_field_never_reaches_the_engine() {
     assert_eq!(f.forward_count(raw_of('a')), 2, "按下与抬起都直通");
     assert!(f.preedit().is_none(), "密码框里绝不呈现 preedit");
     assert!(f.serials().is_empty(), "没有内容可提交，就不该发 commit");
+}
+
+/// 单击 Shift 切中英 —— 用户要的"用 shift 切换语言"。
+///
+/// 这条之前**不可能生效**：状态机在抬起分支里只管转发账就 return，引擎根本看不到松开，
+/// 于是阶段 3 那套 press/release 成对的判定永远等不到另一半。用真引擎写在这层，
+/// 是因为"切换生效"本质上是前端与引擎的接缝问题，Mock 层才看得见。
+#[test]
+fn single_shift_tap_switches_between_chinese_and_english() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过 Shift 切换用例");
+        return;
+    };
+    let dict = Dict::open(&path).expect("真实词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+    let mut engine = PinyinEngine::new(&dict, &prefixes);
+    engine.attach_initials(true);
+
+    let mut f = MockFrontend::new(engine);
+    f.activate();
+    // 默认中文模式：字母被吃掉，只出组合串。
+    f.tap('n', 1);
+    assert_eq!(f.preedit().as_deref(), Some("n"), "中文模式该出组合串");
+    assert_eq!(
+        f.forward_count(raw_of('n')),
+        0,
+        "中文模式的字母不该交回应用"
+    );
+
+    // 单击 Shift：按下时 xkb 实时状态带 SHIFT，抬起后清空。
+    let shift = Key::BareModifier(BareModifier::Shift);
+    f.tap_mods(shift, 42, Modifiers::SHIFT, 2);
+    // 现在该是英文模式：字母必须原样转发（按下 + 抬起都在）。
+    f.tap('m', 3);
+    assert_eq!(
+        f.forward_count(raw_of('m')),
+        2,
+        "切到英文之后字母该交回应用，一个都不许吞"
+    );
+
+    // 再单击一次，切回中文。
+    f.tap_mods(shift, 42, Modifiers::SHIFT, 4);
+    f.tap('g', 5);
+    assert_eq!(
+        f.forward_count(raw_of('g')),
+        0,
+        "再单击 Shift 该切回中文模式"
+    );
 }

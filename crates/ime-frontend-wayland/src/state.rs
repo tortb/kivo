@@ -407,17 +407,30 @@ impl<E: ImeEngine> ImState<E> {
         }
 
         if !input.pressed {
-            // 抬起：引擎吃过的键不需要转发抬起；转发过的必须补上。
-            if self.held.forwarded_raw == Some(input.raw) {
-                out.push(Request::ForwardKey {
-                    time: input.time,
-                    raw: input.raw,
-                    pressed: false,
-                });
-            }
-            self.held.forwarded_raw = None;
-            self.held.input = None;
-            self.held.next_at = None;
+            // 抬起**也要进引擎**：阶段 3 的"单击 Shift 切中英"靠的就是 press/release 成对
+            // （`ime-core/src/engine.rs` 的契约原话是"同一组合内的 press/release 成对出现"）。
+            // 这里原本只管转发账就 return，后果是 Shift 被整对吃掉、切换永远不触发 ——
+            // 用户反馈的"没有中英切换"就是这一条。
+            //
+            // 上面那条直通分支已经处理过 `key == None`；这里再兜一次而不是 expect/unwrap：
+            // 按键路径上 panic 是 0.2 第一条红线不允许的，宁可退回转发。
+            let Some(key) = input.key else {
+                if self.held.forwarded_raw == Some(input.raw) {
+                    out.push(Request::ForwardKey {
+                        time: input.time,
+                        raw: input.raw,
+                        pressed: false,
+                    });
+                }
+                self.held.forwarded_raw = None;
+                self.held.input = None;
+                self.held.next_at = None;
+                return out;
+            };
+            let time_us = self.engine_time(input.time);
+            let ev = KeyEvent::release(key, input.mods, time_us);
+            let engine_out = self.engine.process_key(ev);
+            self.apply_engine_output(&engine_out, input, &mut out);
             return out;
         }
 
@@ -491,29 +504,53 @@ impl<E: ImeEngine> ImState<E> {
         self.candidates = engine_out.candidates;
         let caret = u32::from(engine_out.preedit.caret_bytes);
         let text = engine_out.preedit.text.as_str().to_string();
-        out.push(Request::SetPreedit {
-            text: text.clone(),
-            caret_begin: caret,
-            caret_end: caret,
-        });
-        out.push(Request::Commit {
-            serial: self.done_count,
-        });
+        // 引擎在"不改变状态"的键上（典型就是抬起：`on_release` 原样重发当前组合）会给回
+        // 同一份 preedit ⇒ 那就别再发一遍，也不凭空多一次 commit 生效周期。
+        let refresh_only = engine_out.commit.is_none() && text == self.last_preedit;
+        if !refresh_only {
+            out.push(Request::SetPreedit {
+                text: text.clone(),
+                caret_begin: caret,
+                caret_end: caret,
+            });
+            out.push(Request::Commit {
+                serial: self.done_count,
+            });
+        }
         self.last_preedit = text;
         if !engine_out.consumed {
-            // 引擎没吃：交还应用。按下已经在这里转发，抬起由下一分支补。
-            out.push(Request::ForwardKey {
-                time: input.time,
-                raw: input.raw,
-                pressed: input.pressed,
-            });
+            // 引擎没吃：交还应用。按下在这里转发并记账；抬起**只有这根键的按下确实转发过**
+            // 才补，否则一个平空多出来的抬起会变成第二次转发（应用侧就是两根抬起）。
+            let already_forwarded = self.held.forwarded_raw == Some(input.raw);
+            if input.pressed || already_forwarded {
+                out.push(Request::ForwardKey {
+                    time: input.time,
+                    raw: input.raw,
+                    pressed: input.pressed,
+                });
+            }
             self.held.forwarded_raw = if input.pressed { Some(input.raw) } else { None };
             self.held.input = None;
             self.held.next_at = None;
             return;
         }
+        if !input.pressed && self.held.forwarded_raw == Some(input.raw) {
+            // 第三种组合：**按下我们转发了、抬起却被引擎吃掉**。这时候必须补这一次转发抬起，
+            // 否则应用侧那根键就永久卡住了（arrow 键在中文模式下正是这一类）。
+            out.push(Request::ForwardKey {
+                time: input.time,
+                raw: input.raw,
+                pressed: false,
+            });
+        }
         self.held.forwarded_raw = None;
-        self.arm_repeat(&input);
+        if input.pressed {
+            self.arm_repeat(&input);
+        } else {
+            // 抬起不该重新装重复：否则一次"松开"被当成还在按住，下一次 tick 会把它的按下重放一遍。
+            self.held.input = None;
+            self.held.next_at = None;
+        }
     }
 
     /// 重复间隔（毫秒）。`rate` 是合成器给的 i32，这里一次收敛成算术用得上的 u32。
@@ -549,6 +586,7 @@ impl<E: ImeEngine> ImState<E> {
 mod tests {
     use super::*;
     use ime_core::buffer::InlineStr;
+    use ime_core::input::BareModifier;
     use ime_core::output::Preedit;
     use ime_core::CandidatePage;
 
@@ -560,6 +598,8 @@ mod tests {
         buf: String,
         /// 引擎实际看到的 `time_us` 序列，用来核对"非递减"这条契约。
         seen: Vec<u64>,
+        /// 引擎看到的 `(键, 是否按下)` 序列：用来证明"松开也进来了"。
+        pairs: Vec<(Key, bool)>,
     }
 
     fn preedit(s: &str) -> Preedit {
@@ -574,6 +614,7 @@ mod tests {
     impl ImeEngine for FakeEngine {
         fn process_key(&mut self, ev: KeyEvent) -> EngineOutput {
             self.seen.push(ev.time_us);
+            self.pairs.push((ev.key, ev.pressed));
             match ev.key {
                 Key::Letter(c) => {
                     self.buf.push(c);
@@ -610,6 +651,7 @@ mod tests {
         ImState::new(FakeEngine {
             buf: String::new(),
             seen: Vec::new(),
+            pairs: Vec::new(),
         })
     }
 
@@ -625,6 +667,13 @@ mod tests {
             pressed: true,
             key: Some(key),
             mods: Modifiers::NONE,
+        }
+    }
+
+    fn release_key(key: Key, time: u32) -> KeyInput {
+        KeyInput {
+            pressed: false,
+            ..press_key(key, time)
         }
     }
 
@@ -920,6 +969,25 @@ mod tests {
         s.on_compositor(CompositorEvent::Deactivate);
         s.on_compositor(CompositorEvent::Done);
         assert_eq!(s.candidates().len, 0, "失焦之后不留候选");
+    }
+
+    /// 用户反馈"没有中英切换"的回归用例：**松开也必须进引擎**。
+    ///
+    /// 阶段 3 的单击 Shift 判定要看到 press+release 这一对（`engine.rs` 的契约原话），
+    /// 而状态机原来在抬起分支里只管转发账就 return —— 于是 Shift 被整对吃掉，
+    /// `shift_alone` 永远停在 true，切换一次都不会发生。
+    #[test]
+    fn releases_reach_the_engine_in_pairs() {
+        let mut s = new_state();
+        activate_and_settle(&mut s);
+        let shift = Key::BareModifier(BareModifier::Shift);
+        s.on_key(press_key(shift, 1));
+        s.on_key(release_key(shift, 2));
+        assert_eq!(
+            s.engine.pairs,
+            vec![(shift, true), (shift, false)],
+            "少一半就永远不切中英"
+        );
     }
 
     #[test]

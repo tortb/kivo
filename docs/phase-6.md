@@ -462,3 +462,39 @@ $ echo $?
 ```sh
 sudo apt install --no-install-recommends sway foot wtype
 ```
+
+## 15. 真机第一次插上去就抓到的 bug：抬起事件根本没进引擎（2026-10-17）
+
+用户在嵌套 sway 里试打字，反馈两条：**看不到候选词**、**没有中英切换（习惯用 Shift 切）**。
+
+- 候选词那条是**阶段 6 的既定范围**：Spec 原文写"暂无候选窗，用终端或日志验证候选"，
+  `ime-ui` 的绘制是阶段 7，所以 popup 表面建了、上面是空的 —— 不是回归，是还没做。
+- 中英切换那条**是我的 bug**，而且比"功能没生效"更严重：`state.rs::on_key` 的抬起分支
+  只管转发账就 `return`，**从没调用过引擎**。而 `ime-core/src/engine.rs` 的契约写的正是
+  "同一组合内的 `press`/`release` 成对出现"，阶段 3 的单击 Shift 判定（`on_bare_modifier`
+  置 `shift_alone`、`on_release` 里翻转 `chinese_mode`）必须看到这一对才能成立。
+  后果链：按下 Shift 被引擎吃掉（`consumed=true`）⇒ 不转发；抬起被前端拦掉 ⇒ 引擎收不到 ⇒
+  `shift_alone` 永远停在 true ⇒ **切换一次都不会发生**，而且 Shift 的按下/抬起一个都没回到应用。
+  顺带还有一个吞键面：中文模式下方向键的按下是直通转发的，而它的抬起会被引擎"重发当前组合"
+  吃掉 ⇒ 按下转发了、抬起没转发 ⇒ 应用侧一根**永久卡住的键**。
+
+修法（`state.rs`）：抬起也走引擎；`apply_engine_output` 里加两条口径 ——
+① 引擎重发同一份 preedit 且没有 commit（典型就是抬起）⇒ 不再发一遍 `set_preedit_string`
+也不凭空多一次 `commit` 生效周期；② 抬起的转发只在"这根键的按下确实转发过"时补，
+平空多出来的第二个抬起不产生第二次转发。抬起不重新装自动重复（否则一次松开会变成再一次按下）。
+
+证据（都在本轮跑出）：
+- `state::tests::releases_reach_the_engine_in_pairs` —— 断言引擎看到的
+  `[(BareModifier(Shift), true), (BareModifier(Shift), false)]`，改之前就失败。
+- `mock_frontend::single_shift_tap_switches_between_chinese_and_english` —— **真引擎 + 真词库**：
+  中文模式字母被吃掉（0 次转发）⇒ 单击 Shift ⇒ 字母原样转发（按下+抬起 2 次）⇒ 再单击切回。
+- 回归：`unconsumed_key_is_forwarded_and_release_is_paired` 仍然守住"平空多出的抬起不产生第二次转发"。
+- 门禁：fmt 清、`cargo clippy --workspace --all-targets -- -D warnings` 清、
+  `cargo test --workspace` **207 passed / 0 failed**。
+
+真机侧的诚实记账：sway 1.11 里我们**第一次跑通了**"manager global 在 ⇒ 建 IM ⇒ `grab_keyboard`
+⇒ 收到 keymap ⇒ 建 virtual keyboard ⇒ 进事件循环"这条整链（进程常驻、日志为空）。
+同一晚还免费验到 `NoKeymap` 那条降级：headless sway 没有键盘设备时，进程明确报
+"等不到 keymap 事件，无法翻译键码，已放弃接管键盘"并以非 0 退出，**没有握着 grab**。
+但 `wtype → sway → IME → foot → 文件` 这条**自动化**采集链还没跑通（foot 子进程/重定向问题），
+所以 §14 那四条验收标准仍然是未验证，目前只有人在窗口里的手感作为线索。
