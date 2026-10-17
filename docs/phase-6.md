@@ -173,6 +173,38 @@ XML 里读到的、与直觉不同的几条（**代码必须按这些写，不�
 10. grab 的 `key`/`modifiers` 事件各带自己的 **serial**（这点跟 `commit(serial)` 无关，
     别混用）；`commit` 的 serial 只数 `done`。
 
+### 8.1 xkbcommon 侧的事实（同样从 crate 源码/示例读，不凭记忆）
+
+本机 `xkbcommon-0.9.0`（crate）+ `libxkbcommon.so.0`（系统库）：
+
+1. **键码偏移是 +8**：Wayland 的 `key` 参数是 evdev 码，libxkbcommon 的 keycode 要加 8。
+   出处是该 crate 自己的 `examples/quick-evdev.rs`（`KEYCODE_OFFSET: u16 = 8`）与
+   `src/xkb/mod.rs` 文档示例 `Keycode::new(KEY_A as u32 + 8)`。
+2. **`keycodes/evdev` 留了旧 X11 位置的别名**：实测 `<CAPS>` 在 58+8（名字 `CAPS`），
+   而 66+8 处是同键的**旧别名 `FK08`，不带 LockMods 动作**。第一次写 Caps 用例时用了
+   X11 的 66，`update_key` 返回 `changed = 0x0`、锁位不动 —— 这就是"凭 X11 记忆写
+   evdev 码"的代价。所有测试键码都改成从
+   `/usr/include/linux/input-event-codes.h` 现取（`KEY_CAPSLOCK 58`、`KEY_A 30`…）。
+3. **修饰键名**：`MOD_NAME_SHIFT="Shift"`、`MOD_NAME_CTRL="Control"`、
+   `MOD_NAME_ALT="Mod1"`、`MOD_NAME_LOGO="Mod4"`（Super）、`MOD_NAME_CAPS="Lock"`、
+   `MOD_NAME_NUM="Mod2"`。本机这份 keymap 有 **16 个 mod**（8 之后是 `NumLock`/`Super`
+   这类 vmod），所以**按名字查索引、按索引查状态**，别猜位值。
+4. **Caps/Num 只能在 `STATE_MODS_LOCKED` 下查到**：实测 press+release 之后
+   `DEPRESSED=false / LOCKED=true / EFFECTIVE=true`。`ime_core::Modifiers::CAPS_LOCK`
+   的文档写的就是"指示灯状态"，所以取 LOCKED 档是对的。
+5. **`mod_name_is_active` 每次调用要造一个 `CString`**（crate 源码如此）⇒ 每键查 6 次
+   就是 6 次堆分配。改成构造时 `mod_get_index` 存下 6 个索引，每键只调
+   `mod_index_is_active`，翻译层自身**零分配**。
+6. **crate 的文档示例有一处过时**：`xkb::COMPILE_NO_FLAGS` 实际不存在，真实的常量是
+   `KEYMAP_COMPILE_NO_FLAGS`（`src/xkb/mod.rs:203`）。代码里以 crate 源码为准。
+7. **构建需要 libxkbcommon**：`ffi.rs` 用 `#[link(name = "xkbcommon")]`，是**链接期**依赖
+   ⇒ 新机器要装 `libxkbcommon-dev`（本机 `/usr/lib/x86_64-linux-gnu/libxkbcommon.so` 已在）。
+   这一条得写进构建说明，否则 CI 换机器就是"ld: cannot find -lxkbcommon"。
+8. **keymap fd 走安全路径**：crate 里 `#[cfg(feature = "wayland")]` 的 mmap 版构造函数标了
+   `# Safety`，本 crate 是 `#![forbid(unsafe_code)]`，所以用
+   `Keymap::new_from_file(&ctx, &mut File::from(fd), …)`（整个读成字符串）。keymap 是
+   一次性几 KB 的文本，不在每键路径上。
+
 ## 9. 开发顺序（每一步都要有能跑的证据）
 
 | 步 | 内容 | 完成的判据（不依赖合成器） |
@@ -243,6 +275,29 @@ scanner 是过程宏，路径相对 `CARGO_MANIFEST_DIR`，比 build 脚本少�
 | 密码框根本不碰引擎 | `password_field_never_reaches_the_engine` | purpose=8（text-input-v3 枚举实测值） |
 
 词库缺失时打印"未验证"并跳过，其余 4 项与词库无关，照常跑。
+
+### S4a 落地记录（`keysyms.rs` 键码翻译层，2026-10-17）
+
+`cargo test -p ime-frontend-wayland` → **25 项 lib 测试 + 5 项 Mock 前端全绿**，
+其中 keysyms 7 项。测试用的 keymap 是**真**的：`Keymap::new_from_names("pc105"/"us")`
+序列化 (`get_as_string`) 成文本之后再喂 `from_keymap_string`，跟合成器 `keymap` 事件
+下发的东西同一条路；本机没有 xkeyboard-config 时打印"未验证"跳过（不硬编一份假 keymap
+去测我自己编的规则）。
+
+| 判据 | 用例 |
+|---|---|
+| 字母/数字/符号 → `Letter`/`Digit`/`Symbol` | `letters_and_digits_become_engine_keys` |
+| **Shift 只改修饰位、不改语义键**（取 level 0 keysym） | `shift_moves_the_modifier_not_the_key` |
+| Caps Lock 走 `STATE_MODS_LOCKED` | `caps_lock_uses_the_locked_component` |
+| 编辑/导航/功能键命名（含四个方向键、F1/F12） | `editing_navigation_and_function_keys_are_named` |
+| 裸修饰键作为键本身交给引擎（阶段 3 单击 Shift 依赖它） | `bare_modifiers_report_themselves` |
+| 翻译不出来 → `None` → 状态机原样转发（不吞键） | `untranslatable_key_is_none` |
+| 坏 keymap 是错误不是 panic | `a_broken_keymap_is_an_error_not_a_panic` |
+
+**S4 剩下的部分**（`loop_.rs`：calloop 事件循环 + registry 找 global + fd→翻译器 +
+virtual keyboard 转发）本轮没动，因为它要在真连接上跑；无合成器环境下能给的只有
+"缺 global 就明确退出码非 0"这一条判据。另外 §10 的 **D26（候选页怎么走到渲染）**
+是 S4 之后、阶段 7 开工前必须定的，我没擅自选。
 
 ## 10. 待决（Spec 未覆盖，等你选，我没有擅自定）
 
