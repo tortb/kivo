@@ -735,14 +735,23 @@ impl Dicts {
 
 /// 这条错误值不值得重连。
 ///
-/// 只有"**曾经连上过**之后断掉"这一类才重试；"这个会话根本不支持 input-method-v2"
-/// 重试一万次也不会变成支持 —— 那样一来 §9 的 S4 判据（明确报错 + 非 0 退出）会被
-/// 一分钟的重连噪声淹掉。
+/// 分界是"**再试一次会不会变成不一样**"：
+/// * 连上过之后断掉（`Backend`/`Dispatch`/`Loop`/`Io`）⇒ 试；
+/// * **等不到 keymap**（`NoKeymap`）⇒ 也试。实测嵌套 sway 的键盘是晚到的
+///   （宿主窗口被聚焦、或有客户端建虚拟键盘时 seat 上才出现键盘），
+///   键盘热插本来就是常态，直接退出等于"输入法比合成器起得早就永远起不来"；
+/// * 会话不支持这个协议（`NoInputMethodManager`/`NoSeat`）、词库坏了 ⇒ 不试，
+///   重试到明天也不会变成支持，而且会把 §9 的 S4 判据（一句明确报错 + 非 0 退出）
+///   淹成一分钟的重连噪声。
 #[must_use = "查询结果需要被使用"]
 pub fn is_transient(err: &StartError) -> bool {
     matches!(
         err,
-        StartError::Backend(_) | StartError::Dispatch(_) | StartError::Loop(_) | StartError::Io(_)
+        StartError::Backend(_)
+            | StartError::Dispatch(_)
+            | StartError::Loop(_)
+            | StartError::Io(_)
+            | StartError::NoKeymap
     )
 }
 
@@ -867,18 +876,19 @@ mod tests {
         assert_eq!(retry_delay(12), None, "连续 12 次不起就撒手");
     }
 
-    /// 判据那条"明确退出"靠这个谓词守住：不支持协议/没 keymap/连不上，都不是重试能治的。
+    /// 判据那条"明确退出"靠这个谓词守住：不支持协议/没 seat/词库坏了，都不是重试能治的。
     #[test]
-    fn only_a_dropped_connection_is_worth_retrying() {
+    fn only_something_that_could_change_is_worth_retrying() {
         assert!(
             is_transient(&StartError::Io(io::Error::other("循环初始化失败"))),
             "断了就重连"
         );
-        for fatal in [
-            StartError::NoInputMethodManager,
-            StartError::NoSeat,
-            StartError::NoKeymap,
-        ] {
+        // 真机看到的：嵌套 sway 的键盘晚到，第一波拿不到 keymap，第二波就有了。
+        assert!(
+            is_transient(&StartError::NoKeymap),
+            "键盘可能是热插的，等下一轮"
+        );
+        for fatal in [StartError::NoInputMethodManager, StartError::NoSeat] {
             assert!(
                 !is_transient(&fatal),
                 "这一类重试到明天也不会变成支持：{fatal}"

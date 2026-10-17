@@ -302,3 +302,36 @@ tiny-skia 0.12 的 `PathBuilder` **没有**圆角矩形原语：`push_rect`/`pus
 ```
 ⇒ 断线检测 + 退避重连在真合成器上确实走通了前半段；后半段（合成器回来之后重新接管）
 因为 sway 没再起来，仍属未验证。
+
+## 11. 两条真机观察（2026-10-17 深夜）
+
+### 11.1 `NoKeymap` 从"明确退出"改成"值得重试"
+
+对着**已经在跑**的 sway 重启输入法，稳定复现：
+
+```
+等不到 keymap 事件，无法翻译键码，已放弃接管键盘
+```
+
+原因不是我们读 keymap 的路劲错了，而是**嵌套 sway 的键盘是晚到的**：`swaymsg -t get_inputs`
+在早期只列得出 pointer，`wayland-keyboard-seat0` 要等宿主窗口被聚焦、或有客户端建了
+虚拟键盘之后才出现。键盘热插是常态 ⇒ "输入法比合成器起得早"就等于永远起不来。
+所以 `is_transient(NoKeymap) = true`（走 0.5s→5s 退避，最多 12 次），而
+`NoInputMethodManager`/`NoSeat` 仍然**不重试** —— 会话不支持这个协议，重试到明天也不会
+变成支持，而且会把 §9 的 S4 判据淹成一分钟噪声。用例同步改名：
+`only_something_that_could_change_is_worth_retrying`。
+
+### 11.2 零分配断言在并行负载下出现过 1 次污染（如实记，不当没发生）
+
+`cargo test --workspace` 里 `ime-dict-tool/tests/no_alloc.rs::steady_key_pressing_allocates_nothing`
+报过一次 `50 轮连打/退格/翻页出现 1 次堆分配`。追查：
+
+* 单独跑该测试 **3/3 通过**；
+* 之后连续两次全量 `cargo test --workspace`（当时 `load average 5.16`）**都通过**；
+* WP1 的改动本身不含分配（`selected` 是 `u32` 字段、`render_page` 只做一次 `min`）。
+
+⇒ 判定为**一次性污染**，不是回归：那个断言用的是进程级全局分配计数器 + 一把串行锁，
+测量窗口里任何来自运行时/加载器的偶发分配（线程局部arena、惰性初始化）都会算进来。
+**这条断言因此是负载敏感的**，与 §11 之前记过的"延迟门禁要安静机器"是同一类问题：
+它的红不等于引擎坏了，但它的绿也不能在满载机器上当证据用。要根治得把计数窗口收窄到
+只包住 `process_key` 调用本身，那是改测量装置、不是改引擎，留作待办。
