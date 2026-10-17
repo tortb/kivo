@@ -432,3 +432,33 @@ $ echo $?
   动系统包，那条路能在不装任何东西的前提下覆盖上面第 2 步的大部分。A 的好处是第 3–5 步
   只有真合成器能给。
 
+
+## 14. 阶段 6 验收清单（逐条 通过 / 未通过 / 未验证 + 证据）
+
+对照 Spec「阶段 6」的 7 项任务与 4 条验收标准原文。
+
+| Spec 项 | 结论 | 证据 |
+|---|---|---|
+| 1 `wayland-client` + `calloop` 单线程循环，四份协议 | **通过（代码层）** | `loop_.rs` 编译 + clippy 干净；§11 记下 0.31 已无 calloop 集成、故用 `AsFd`+`prepare_read`+`EventLoop::dispatch` 手搭（未新增依赖）。`text_input_v3` 的角色是**枚举来源**（v2 的 `content_type`/`change_cause` 引用它），应用侧使用它不是输入法的事 |
+| 2 前端是纯状态机，协议代码只翻译 | **通过** | `state.rs` 里**没有任何 wayland 类型**；27 项单测全部不需要合成器 |
+| 3a xkb 键码→符号 + 布局/修饰键 | **代码到位，真机未验证** | `keysyms.rs` 7 项测试用**真 keymap**（`new_from_names`→序列化→`from_keymap_string`） |
+| 3b 读 `repeat_info` 自己定时重复 | **通过（状态机）/未验证（真机）** | `held_key_repeats_after_the_reported_delay`、`rate_zero_disables_auto_repeat`；合成器侧是否还会自己发 `Repeated`（会就叠加）只有真机能答，见 §13 S6 步骤 4 |
+| 3c 不处理的键经 virtual keyboard 原样转发 | **通过（状态机）/未验证（真机）** | 成对转发的账 + `unconsumed_key_is_forwarded_and_release_is_paired`；vkbd 的 keymap 复述能否被接受未验 |
+| 4 serial 严格提交 / 失焦清空 / 密码-PIN 直通 / surrounding 与 hint | **通过**，其中 `surrounding_text` **存而不用** | `only_done_bumps_the_serial`（反证）、`password_and_pin_fields_pass_everything_through`、`activate_resets_previous_surrounding`。surrounding 留给阶段 5 的学习/删除逻辑用，本阶段没有消费它 —— 这条按"基本支持"记账，不算已兑现 |
+| 5 先 preedit 再候选；一次按键最多一次 commit | **通过（commit 上限）/未验证（呈现顺序）** | `one_key_produces_exactly_one_commit`；候选页已能取到（D26=A，Mock 前端断言 `items[0]==「你好」`），但**画面**是阶段 7，"先 preedit 后候选"的视觉顺序现在无从验 |
+| 6 重连 + 启动示例配置 | **通过（策略与文件）/未验证（真机恢复）** | `retry_delay`+`is_transient` 两个纯函数有单测；`deploy/systemd/user/rust-ime.service`、`deploy/sway/config.d/rust-ime.conf` 在仓库里。"kill 掉输入法后按键不丢、重启恢复"要 sway |
+| 7 Mock 前端自动化测试 | **通过** | `tests/mock_frontend.rs` 5 项，含真引擎+真词库的整句序列 |
+| 禁止：自行绘制候选窗 | **遵守** | popup 只建 surface 并记 `text_input_rectangle`，没有任何绘制代码（`ime-ui` 本轮未动） |
+| 禁止：协议回调中做耗时计算 | **遵守（走查）** | 回调体只有"翻译 → 状态机 → 发请求"，无 IO、无日志、无锁 |
+| 验收：sway/Hyprland 上 foot、GTK、Qt 整句上屏 | **未验证** | 本机 GNOME 无此协议；sway 还没装上 |
+| 验收：≥15 键/秒 1 分钟无丢键无乱序（`wtype` 注入） | **未验证** | 同上 |
+| 验收：按键→提交 preedit P99 < 5ms（前端打点） | **未验证** | 打点方案没做 —— 需要真会话，否则数字是空的 |
+| 验收：失焦/切窗/密码框场景；kill 后恢复 | **未验证** | 状态机侧三个场景有用例，真实应用侧没有 |
+
+**阶段 6 现在能说的话**：任务 2、4、7 与两条禁止项是**有证据的通过**；任务 1、3、5、6 是
+"代码到位 + 无合成器的那部分已测，真机那部分未验证"。**四条验收标准一条都没有数字**，
+全都卡在同一个外部条件上：需要一个 wlroots 系合成器。要推进就一句命令：
+
+```sh
+sudo apt install --no-install-recommends sway foot wtype
+```
