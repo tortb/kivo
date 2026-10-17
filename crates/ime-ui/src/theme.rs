@@ -37,6 +37,20 @@ pub struct Geometry {
     pub highlight_w: u32,
     /// 首页条数（参考图一排 8 项）。
     pub items_per_row: u32,
+    /// 右端语言按钮宽度（**暂定**：参考图有这个胶囊，但它的宽度没有逐像素量过）。
+    pub button_w: u32,
+}
+
+/// 投影：参考图两条各自有一层柔和暗边，这里用"偏移一点点的半透明胶囊"近似。
+///
+/// 偏移与透明度都是**暂定值**（图上量得出"有阴影"，量不出模糊半径），
+/// 所以不写进"实测"那一列。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shadow {
+    /// 纵向偏移（逻辑 px）。
+    pub dy: u32,
+    /// 不透明度（0..=255）。
+    pub alpha: u8,
 }
 
 /// §3 实测的逻辑像素。`radius` 不单独存：全圆角胶囊的半径恒等于条高的一半。
@@ -48,7 +62,11 @@ pub const MEASURED: Geometry = Geometry {
     item_pitch: 66,
     highlight_w: 66,
     items_per_row: 8,
+    button_w: 56,
 };
+
+/// 阴影参数（暂定，见 [`Shadow`]）。
+pub const SOFT_SHADOW: Shadow = Shadow { dy: 2, alpha: 110 };
 
 impl Geometry {
     /// 整张 popup 需要多大的画布：宽度按"首页有几条"算，不留右边距（参考图就是贴到图标）。
@@ -130,6 +148,10 @@ pub struct Style {
     pub preedit_px: u32,
     /// 候选项字号（逻辑 px，暂定）。
     pub item_px: u32,
+    /// 拼音注释字号（逻辑 px，暂定）。
+    pub comment_px: u32,
+    /// 投影（暂定，见 [`Shadow`]）。
+    pub shadow: Shadow,
     /// 缩放倍率（1 = 不打折；`wp_fractional_scale_v1` 给的值换算到这里）。
     pub scale: u32,
 }
@@ -141,6 +163,8 @@ impl Style {
         geometry: MEASURED,
         preedit_px: 20,
         item_px: 18,
+        comment_px: 10,
+        shadow: SOFT_SHADOW,
         scale: 1,
     };
 

@@ -204,7 +204,15 @@ impl Frontend {
             keyboard: None,
             registry,
             qh: qh.clone(),
-            render_ctx: ime_ui::render::RenderCtx::new(),
+            render_ctx: {
+                // 随包的拉丁字体（数字/拼音注释/翻页箭头用它，中文走系统里的思源同源字形）。
+                let mut ctx = ime_ui::render::RenderCtx::new();
+                ctx.load_bundled_latin(std::path::Path::new(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/fonts/JetBrainsMono-2.304/fonts/ttf"
+                )));
+                ctx
+            },
             seat: None,
             manager: None,
             vkbd_manager: None,
@@ -611,29 +619,32 @@ impl Frontend {
     /// 没有 popup / 没有 shm / 没有 surface 时直接返回：候选窗画不出来不影响打字
     /// （preedit 走的是 text-input 那条路），所以这里绝不 panic 也不退出。
     pub fn redraw(&mut self, qh: &QueueHandle<Self>) {
-        let (Some(popup), Some(shm), Some(surface)) =
+        // popup 用 "attach(None) + commit" 收起/展开同一个 surface，**不销毁**对象：
+        // 销毁之后要等下一次 `activate` 才会重建，而用户连续打字期间不会再来 activate
+        // —— 这就是"能输入但永远看不见候选窗"的根因。
+        if self.popup.is_none() {
+            self.ensure_popup(qh);
+        }
+        let (Some(_popup), Some(shm), Some(surface)) =
             (self.popup.clone(), self.shm.clone(), self.surface.clone())
         else {
             return;
         };
         let page = self.machine.candidates();
         let preedit = self.machine.preedit().to_string();
+        // 空组合时收起（unmap），但对象留着，下一次有内容时直接再 attach 上来。
+        if preedit.is_empty() && page.len == 0 {
+            if self.last_frame.take().is_some() {
+                surface.attach(None, 0, 0);
+                surface.commit();
+            }
+            return;
+        }
         let req = ime_ui::LayoutRequest {
             page,
             preedit: &preedit,
             show_comment: true,
         };
-        // 空组合时不画：popup 收起来 = 销毁 surface 与 popup 对象（这个接口没有
-        // "改尺寸"的请求，只有 destroy，见 docs/phase-6.md §8 第 5 条）。
-        if preedit.is_empty() && page.len == 0 {
-            self.last_frame = None;
-            self.canvas = None;
-            popup.destroy();
-            surface.destroy();
-            self.surface = None;
-            self.popup = None;
-            return;
-        }
         let style = ime_ui::theme::Style::DARK;
         let (w, h) = style.canvas(u32::from(page.len));
         let needs_new = self

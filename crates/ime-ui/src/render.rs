@@ -33,6 +33,8 @@ pub const SPIKE_W: u32 = 260;
 pub const SPIKE_FONT_PX: f32 = 28.0;
 /// 中文字形走思源同源（本机 `Noto Sans CJK SC`）；拉丁在 R2 换成 JetBrains Mono。
 pub const CJK_FAMILY: &str = "Noto Sans CJK SC";
+/// 拉丁/数字/拼音注释用的字体（随包分发，`assets/fonts/JetBrainsMono-2.304`）。
+pub const LATIN_FAMILY: &str = "JetBrains Mono";
 
 /// 渲染要用的两份长期状态：字体系统与字形缓存（阶段 7 要求命中率进报告）。
 pub struct RenderCtx {
@@ -49,6 +51,16 @@ impl RenderCtx {
         Self {
             font: FontSystem::new(),
             cache: SwashCache::new(),
+        }
+    }
+
+    /// 额外挂上随包的 JetBrains Mono（中文仍走系统里的思源同源字形）。
+    ///
+    /// `db_mut()` 返回的就是 `&mut fontdb::Database`，所以**不需要**把 fontdb 列成
+    /// 直接依赖（这是查过 `cosmic-text-0.17.2/src/font/system.rs:281` 之后的做法）。
+    pub fn load_bundled_latin(&mut self, dir: &std::path::Path) {
+        if dir.is_dir() {
+            self.font.db_mut().load_fonts_dir(dir);
         }
     }
 }
@@ -85,6 +97,17 @@ fn blend(dst: PremultipliedColorU8, src: ColorU8) -> PremultipliedColorU8 {
     }
 }
 
+/// 一次排版要的三样风格参数（收成一个结构，免得 `draw_text` 参数越加越多）。
+#[derive(Clone, Copy)]
+pub struct TextStyle<'a> {
+    /// 字号（逻辑 px，已乘缩放）。
+    pub size_px: f32,
+    /// 字色（非预乘，alpha 恒为 255）。
+    pub ink: ColorU8,
+    /// 字体族名（中文用 [`CJK_FAMILY`]，拉丁用 [`LATIN_FAMILY`]）。
+    pub family: &'a str,
+}
+
 /// 把一段文本排进 `pix`（排版原点落在 `x`/`y`），返回落下来的字形像素数。
 #[allow(
     clippy::cast_precision_loss,
@@ -97,9 +120,10 @@ pub fn draw_text(
     text: &str,
     x: f32,
     y: f32,
-    size_px: f32,
-    ink: ColorU8,
+    style: TextStyle<'_>,
 ) -> u32 {
+    let size_px = style.size_px;
+    let ink = style.ink;
     let metrics = Metrics::new(size_px, size_px * 1.4);
     let mut buf = Buffer::new(&mut ctx.font, metrics);
     // set_size 收 &mut FontSystem（Buffer 侧的那个重载），排版盒要大于原点偏移。
@@ -108,7 +132,7 @@ pub fn draw_text(
         Some((pix.width() as f32).max(x + 1.0) - x),
         Some((pix.height() as f32).max(y + 1.0) - y),
     );
-    let attrs = Attrs::new().family(Family::Name(CJK_FAMILY));
+    let attrs = Attrs::new().family(Family::Name(style.family));
     buf.set_text(&mut ctx.font, text, &attrs, Shaping::Advanced, None);
     buf.shape_until_scroll(&mut ctx.font, false);
 
@@ -158,8 +182,11 @@ pub fn spike_png() -> (Vec<u8>, u32) {
         "你",
         18.0,
         8.0,
-        SPIKE_FONT_PX,
-        ink,
+        TextStyle {
+            size_px: SPIKE_FONT_PX,
+            ink,
+            family: CJK_FAMILY,
+        },
     );
     (pix.encode_png().expect("PNG 编码不该失败"), painted)
 }
@@ -192,17 +219,27 @@ fn fill(pix: &mut Pixmap, path: Option<Path>, color: ColorU8) {
     pix.fill_path(&path, &paint, FillRule::Winding, Transform::default(), None);
 }
 
-/// 画一屏：preedit 胶囊 + 候选条（高亮块、序号、词、拼音注释、翻页指示）。
+/// 画一屏：preedit 胶囊 + 语言按钮 + 候选条（阴影、高亮块、序号、两行式条目、翻页指示）。
 ///
-/// 坐标全部来自 [`crate::theme::Geometry`]（§3 的实测值），这里不出现任何魔数。
+/// 几何全部来自 [`crate::theme::Geometry`]（§3 的实测值）。字号与阴影参数是暂定值，
+/// 在 `theme.rs` 里已经标明"不是实测"，这里不重复声称。
 pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style, pix: &mut Pixmap) {
     let s = f32::from(style.scale.max(1) as u8);
     let geo = style.geometry;
-    let (w, _h) = (pix.width(), pix.height());
+    let w = pix.width();
     let wf = w as f32;
     let colors = style.colors;
 
     let preedit_h = geo.preedit_h as f32 * s;
+    let cand_y = preedit_h + geo.gap as f32 * s;
+    let cand_h = geo.candidate_h as f32 * s;
+
+    // 阴影先画、本影压在上面：参考图两条各自有一圈柔和暗边（偏移量是暂定值）。
+    let dy = style.shadow.dy as f32 * s;
+    let shadow = ColorU8::from_rgba(0, 0, 0, style.shadow.alpha);
+    fill(pix, capsule(0.0, dy, wf, preedit_h), shadow);
+    fill(pix, capsule(0.0, cand_y + dy, wf, cand_h), shadow);
+
     fill(pix, capsule(0.0, 0.0, wf, preedit_h), colors.preedit_bg);
     draw_text(
         ctx,
@@ -210,14 +247,40 @@ pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style,
         req.preedit,
         geo.pad_left as f32 * s,
         (preedit_h - style.preedit_px as f32 * 1.4) / 2.0,
-        style.preedit_px as f32,
-        colors.text,
+        TextStyle {
+            size_px: style.preedit_px as f32,
+            ink: colors.text,
+            family: CJK_FAMILY,
+        },
     );
 
-    let cand_y = preedit_h + geo.gap as f32 * s;
-    let cand_h = geo.candidate_h as f32 * s;
+    // 右端语言按钮：参考图是「中文 ⌄」胶囊，这里先画「中 ⌄」的紧凑版。
+    let button_w = geo.button_w as f32 * s;
+    let button_x = wf - button_w - geo.pad_left as f32 * s;
+    let button_y = preedit_h * 0.18;
+    let button_h = preedit_h * 0.64;
+    fill(
+        pix,
+        capsule(button_x, button_y, button_w, button_h),
+        colors.text_dim,
+    );
+    draw_text(
+        ctx,
+        pix,
+        "中 ⌄",
+        button_x + 8.0 * s,
+        button_y + (button_h - style.comment_px as f32 * 1.6) / 2.0,
+        TextStyle {
+            size_px: style.comment_px as f32,
+            ink: colors.preedit_bg,
+            family: CJK_FAMILY,
+        },
+    );
+
     fill(pix, capsule(0.0, cand_y, wf, cand_h), colors.candidate_bg);
 
+    // 条目区右边界：给翻页箭头留出位置，超出的词按近似宽度截断。
+    let list_right = wf - (geo.pad_left + style.item_px) as f32 * s;
     let items = usize::from(req.page.len).min(geo.items_per_row as usize);
     for i in 0..items {
         let x = (geo.pad_left + geo.item_pitch * i as u32) as f32 * s;
@@ -228,28 +291,23 @@ pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style,
                 colors.highlight,
             );
         }
-        let top = cand_y + (cand_h - style.item_px as f32 * 1.4) / 2.0;
-        // 序号弱化、词更亮：两次排版，序号占一个固定槽位（≈字号的 0.9 倍宽）。
-        let number = format!("{}", i + 1);
+        // 两行式：拼音注释在上（小、弱），词在下（大、亮）——参考图就是这个排法，
+        // 上一版把注释压在词上是错的。
         let slot = style.item_px as f32 * 0.9;
+        let text_x = x + 4.0 * s + slot;
+        let number = format!("{}", i + 1);
+        let line_top = cand_y + 4.0 * s;
         draw_text(
             ctx,
             pix,
             &number,
             x + 4.0 * s,
-            top,
-            style.item_px as f32,
-            colors.text_dim,
-        );
-        let text = req.page.items[i].text.as_str();
-        draw_text(
-            ctx,
-            pix,
-            text,
-            x + 4.0 * s + slot,
-            top,
-            style.item_px as f32,
-            colors.text,
+            line_top + style.comment_px as f32 * 1.2,
+            TextStyle {
+                size_px: style.item_px as f32,
+                ink: colors.text_dim,
+                family: LATIN_FAMILY,
+            },
         );
         if req.show_comment {
             let comment = req.page.items[i].comment.as_str();
@@ -258,27 +316,50 @@ pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style,
                     ctx,
                     pix,
                     comment,
-                    x + 4.0 * s + slot,
-                    cand_y + 1.0,
-                    (style.item_px / 2).max(8) as f32,
-                    colors.text_dim,
+                    text_x,
+                    line_top,
+                    TextStyle {
+                        size_px: style.comment_px as f32,
+                        ink: colors.text_dim,
+                        family: LATIN_FAMILY,
+                    },
                 );
             }
         }
+        let word = truncate_to_width(
+            req.page.items[i].text.as_str(),
+            (list_right - text_x).max(0.0),
+            style.item_px as f32,
+        );
+        draw_text(
+            ctx,
+            pix,
+            &word,
+            text_x,
+            line_top + style.comment_px as f32 * 1.2,
+            TextStyle {
+                size_px: style.item_px as f32,
+                ink: colors.text,
+                family: CJK_FAMILY,
+            },
+        );
     }
 
     // 翻页指示画在右端：`<` 只有上一页时出现，`>` 同理（参考图暗色那张就只有 `>`）。
-    let arrow_x = wf - (geo.pad_left as f32 + style.item_px as f32 * 0.6) * s;
+    let arrow_x = wf - (geo.pad_left + style.comment_px) as f32 * s;
     let arrow_top = cand_y + (cand_h - style.item_px as f32 * 1.4) / 2.0;
     if req.page.has_prev {
         draw_text(
             ctx,
             pix,
             "<",
-            arrow_x,
+            arrow_x - 8.0 * s,
             arrow_top,
-            style.item_px as f32,
-            colors.text_dim,
+            TextStyle {
+                size_px: style.item_px as f32,
+                ink: colors.text_dim,
+                family: LATIN_FAMILY,
+            },
         );
     }
     if req.page.has_next {
@@ -288,10 +369,37 @@ pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style,
             ">",
             arrow_x,
             arrow_top,
-            style.item_px as f32,
-            colors.text_dim,
+            TextStyle {
+                size_px: style.item_px as f32,
+                ink: colors.text_dim,
+                family: LATIN_FAMILY,
+            },
         );
     }
+}
+
+/// 按**估算宽度**截断（CJK ≈ 1 个字号宽，ASCII ≈ 0.6 个字号宽）。
+///
+/// 这是近似的：精确宽度要问 cosmic-text 排完的结果（`LayoutRun`），
+/// 那要做两遍排版；Spec 任务 5 只要求"有截断策略"，所以先给一条
+/// **可预测、零分配**的近似线，等 R3 的基准里看有没有必要换成精确测量。
+fn truncate_to_width(text: &str, max_w: f32, size_px: f32) -> String {
+    let mut width = 0.0f32;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let adv = if ch.is_ascii() {
+            size_px * 0.6
+        } else {
+            size_px
+        };
+        if width + adv > max_w && !out.is_empty() {
+            out.push('…');
+            break;
+        }
+        width += adv;
+        out.push(ch);
+    }
+    out
 }
 
 #[cfg(test)]
