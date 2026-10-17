@@ -94,6 +94,12 @@ pub struct CandidatePage {
     pub has_next: bool,
     /// 是否存在上一页。
     pub has_prev: bool,
+    /// 本屏高亮第几项（**页内序号**，0 起）。
+    ///
+    /// 为什么放在页上而不是 `EngineOutput` 上：高亮本来就是"这一屏"的属性，
+    /// 放这里 ⇒ 前端已有的 `candidates` 通路自动带上它，渲染层不需要第二条数据通道；
+    /// 也就不用改 `EngineOutput` 那 12 处字面量（决策 **D28=A**）。
+    pub selected: u32,
 }
 
 impl CandidatePage {
@@ -105,6 +111,7 @@ impl CandidatePage {
         total_candidates: 0,
         has_next: false,
         has_prev: false,
+        selected: 0,
     };
 
     /// 清空候选内容（分页元数据一并复位）。

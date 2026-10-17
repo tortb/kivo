@@ -15,20 +15,14 @@ pub mod render;
 /// 主题与几何：数值全部来自 `docs/phase-6.md` §3 对参考图的实测。
 pub mod theme;
 
-/// 一屏候选渲染所需的最小信息：组合串 + 候选页 + 高亮项 + 是否带拼音注释。
+/// 一屏候选渲染所需的最小信息：组合串 + 候选页 + 是否带拼音注释。
 #[derive(Clone, Copy, Debug)]
 pub struct LayoutRequest<'a> {
-    /// 要显示的候选页。
+    /// 要显示的候选页。**高亮项在页上**（`page.selected`）：D28=A 之后它是引擎状态，
+    /// 跟着候选页一起到渲染层，这里不再单独放一份，免得出现两个真相。
     pub page: CandidatePage,
     /// 当前组合串（preedit 胶囊里的那段文本）。
     pub preedit: &'a str,
-    /// 高亮第几项。
-    ///
-    /// **为什么这个值要由调用方给**：`ime-core` 目前**没有**高亮态 —— `EngineOutput`/
-    /// `CandidatePage` 里查不到 `selected`，`Key::Arrow` 也没有分支（`input.rs` 里
-    /// "阶段 3 起用于高亮候选"那句注释与实现不符）。方向键选字归谁管是 **D28**，
-    /// 在它定下来之前渲染层只能把调用方给的值当事实用。
-    pub selected: u32,
     /// 是否绘制拼音注释（Spec 阶段 7 任务 5 的可选项）。
     pub show_comment: bool,
 }
@@ -42,7 +36,6 @@ mod tests {
         let req = LayoutRequest {
             page: CandidatePage::EMPTY,
             preedit: "",
-            selected: 0,
             show_comment: true,
         };
         let same = req;

@@ -35,7 +35,7 @@ use crate::candidate::{
 use crate::dict::Dict;
 use crate::engine::ImeEngine;
 use crate::fuzzy::FuzzyTable;
-use crate::input::{BareModifier, Key, KeyEvent};
+use crate::input::{Arrow, BareModifier, Key, KeyEvent};
 use crate::lattice::{Lattice, MAX_EDGES_PER_POS, MAX_INPUT_BYTES};
 use crate::output::{EngineOutput, Preedit};
 use crate::prefix::KeyPrefixes;
@@ -210,6 +210,8 @@ pub struct PinyinEngine<'a> {
     singles: Ranked,
     pool: Pool,
     page: u32,
+    /// 本屏高亮项（页内序号，0 起）。方向键移动它，空格/回车按它选。
+    selected: u32,
     chinese_mode: bool,
     /// 裸 Shift 按下且期间没有别的键，放开时切中英（Spec「单击判定」）。
     shift_alone: bool,
@@ -244,6 +246,7 @@ impl<'a> PinyinEngine<'a> {
             singles: Ranked::default(),
             pool: Pool::default(),
             page: 0,
+            selected: 0,
             chinese_mode: true,
             shift_alone: false,
             double_open: true,
@@ -347,6 +350,7 @@ impl ImeEngine for PinyinEngine<'_> {
         self.singles.clear();
         self.path = BestPath::default();
         self.page = 0;
+        self.selected = 0;
     }
 }
 
@@ -379,6 +383,10 @@ impl PinyinEngine<'_> {
             Key::Symbol('=') => self.on_page(1),
             Key::PageUp => self.on_page(-1),
             Key::PageDown => self.on_page(1),
+            // 方向键移动高亮（决策 D28=A：高亮态归引擎）。左右沿横排条走，上下同义，
+            // 因为参考图的候选窗是一排，纵向移动没有对应物。
+            Key::Arrow(Arrow::Right) | Key::Arrow(Arrow::Down) => self.on_arrow(1),
+            Key::Arrow(Arrow::Left) | Key::Arrow(Arrow::Up) => self.on_arrow(-1),
             Key::Symbol(s) => self.on_punctuation(s),
             _ => EngineOutput::passthrough(),
         }
@@ -446,8 +454,11 @@ impl PinyinEngine<'_> {
         if self.pool.len == 0 {
             return EngineOutput::passthrough();
         }
-        let idx = usize::try_from(self.page).expect("u32→usize") * self.page_size();
-        self.select(idx)
+        // 空格选的是**高亮那一项**，不再写死第一项：D28=A 之后高亮是引擎的状态，
+        // 没移动过方向键时它恒为 0，所以"空格=第一候选"的老行为保持不变。
+        let idx = usize::try_from(self.page).expect("u32→usize") * self.page_size()
+            + usize::try_from(self.selected).expect("u32→usize");
+        self.select(idx.min(self.pool.len.saturating_sub(1)))
     }
 
     /// Enter：上屏**原拼音**（Spec 任务 7），不是候选。
@@ -507,6 +518,35 @@ impl PinyinEngine<'_> {
             return self.composition_output(true);
         }
         self.page = next;
+        // 用 `-`/`=` 或 PgUp/PgDn 主动翻页时，高亮回到新页第一项：跨页保留"第 3 项亮着"
+        // 这种语义在参考图的横排条上没有对应物，反而会让用户找不到光标在哪。
+        self.selected = 0;
+        self.composition_output(true)
+    }
+
+    /// 方向键移动高亮项；跨过页边界时顺带翻页，让高亮始终在**看得见**的那一屏上。
+    ///
+    /// 已经在两端时不越界、也不直通给应用：组合中途的方向键是我们的，把它交回去会让
+    /// 应用的光标乱跳；而 `passthrough` 还会连带把 preedit 清空（契约要求 `consumed==false`
+    /// 时 preedit 为空），那才是真的丢用户输入。所以这里是"吃掉但不改状态"。
+    fn on_arrow(&mut self, dir: i32) -> EngineOutput {
+        if self.pool.len == 0 {
+            return EngineOutput::passthrough();
+        }
+        let size = self.page_size();
+        let page_start = usize::try_from(self.page).expect("u32→usize") * size;
+        let abs = page_start + usize::try_from(self.selected).expect("u32→usize");
+        let last = self.pool.len - 1;
+        let next = if dir > 0 {
+            abs.saturating_add(1).min(last)
+        } else {
+            abs.saturating_sub(1)
+        };
+        if next == abs {
+            return self.composition_output(true);
+        }
+        self.page = u32::try_from(next / size).expect("页序号在 u32 内");
+        self.selected = u32::try_from(next % size).expect("页内序号在 u32 内");
         self.composition_output(true)
     }
 
@@ -608,6 +648,8 @@ impl PinyinEngine<'_> {
     /// 重跑搜索 + 重建候选列表，页码回到 0（串变了，旧页码没有意义）。
     fn refresh(&mut self) {
         self.page = 0;
+        // 候选池重建 ⇒ 旧的高亮位置指向的已经不是同一个词了，回到第一项。
+        self.selected = 0;
         self.pool.clear();
         self.phrases.clear();
         self.singles.clear();
@@ -708,6 +750,8 @@ impl PinyinEngine<'_> {
         let size_u = u32::try_from(size).expect("容量在 u32 内");
         let pages = total.div_ceil(size_u);
         page.set_paging(self.page, total, self.page + 1 < pages, self.page > 0);
+        // 高亮跟着页一起出去：渲染层拿到的就是"这一屏第几项亮着"。
+        page.selected = self.selected.min(u32::from(page.len).saturating_sub(1));
         page
     }
 }

@@ -208,6 +208,151 @@ fn apostrophe_with_no_composition_is_a_pairing_quote() {
     let _ = std::fs::remove_file(&fx.path);
 }
 
+/// D28=A：方向键移动高亮，且高亮跟着页一起交给渲染层。
+#[test]
+fn arrow_keys_move_the_highlight_within_the_page() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    type_all(&mut e, "nihao");
+    assert_eq!(
+        e.process_key(press(
+            Key::Arrow(ime_core::input::Arrow::Right),
+            Modifiers::NONE,
+            10
+        ))
+        .candidates
+        .selected,
+        1,
+        "右移一格"
+    );
+    let out = e.process_key(press(
+        Key::Arrow(ime_core::input::Arrow::Right),
+        Modifiers::NONE,
+        11,
+    ));
+    assert_eq!(out.candidates.selected, 2);
+    let out = e.process_key(press(
+        Key::Arrow(ime_core::input::Arrow::Left),
+        Modifiers::NONE,
+        12,
+    ));
+    assert_eq!(out.candidates.selected, 1, "左移回来");
+    assert_eq!(out.preedit.text.as_str(), "nihao", "移动高亮不该动组合串");
+}
+
+/// 空格选的是**高亮那一项**：这是"看得见候选词"之后最基本的操作。
+#[test]
+fn space_commits_the_highlighted_candidate() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    type_all(&mut e, "nihao");
+    for t in 10..12 {
+        e.process_key(press(
+            Key::Arrow(ime_core::input::Arrow::Right),
+            Modifiers::NONE,
+            t,
+        ));
+    }
+    let want = e
+        .process_key(press(
+            Key::Arrow(ime_core::input::Arrow::Left),
+            Modifiers::NONE,
+            12,
+        ))
+        .candidates;
+    let target = want.visible()[usize::try_from(want.selected).expect("页内序号在 usize 内")]
+        .text
+        .as_str()
+        .to_string();
+    let out = e.process_key(press(Key::Space, Modifiers::NONE, 13));
+    assert_eq!(
+        out.commit.as_deref(),
+        Some(target.as_str()),
+        "空格该上屏高亮项而不是第一项"
+    );
+    assert_eq!(out.preedit.text.as_str(), "", "上屏后组合串清空");
+}
+
+/// 跨过页边界时高亮带着翻页走，保证它**永远在看得见的那一屏上**。
+#[test]
+fn arrow_at_the_page_edge_flips_the_page_and_keeps_the_highlight_visible() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    let first = type_all(&mut e, "nihao");
+    let total = usize::try_from(first.candidates.total_candidates).expect("总数在 usize 内");
+    assert!(
+        total > DEFAULT_PAGE_SIZE,
+        "这条用例要有多于一页的候选，实测 {total} 条"
+    );
+    let mut out = first.candidates;
+    for i in 0..DEFAULT_PAGE_SIZE as u32 {
+        out = e
+            .process_key(press(
+                Key::Arrow(ime_core::input::Arrow::Right),
+                Modifiers::NONE,
+                20 + u64::from(i),
+            ))
+            .candidates;
+    }
+    assert_eq!(out.page_index, 1, "走完第一页最后一格该翻到第二页");
+    assert_eq!(out.selected, 0, "翻页后高亮落在新页第一项，用户才找得到它");
+    assert!(out.has_prev, "第二页必须有上一页");
+}
+
+/// `-`/`=` 主动翻页时高亮回第一项；两端的方向键吃掉但**不清组合串**。
+#[test]
+fn paging_resets_the_highlight_and_boundary_arrows_keep_the_preedit() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    type_all(&mut e, "nihao");
+    e.process_key(press(
+        Key::Arrow(ime_core::input::Arrow::Right),
+        Modifiers::NONE,
+        10,
+    ));
+    let out = e.process_key(press(Key::from_char('='), Modifiers::NONE, 11));
+    assert_eq!(out.candidates.page_index, 1);
+    assert_eq!(out.candidates.selected, 0, "主动翻页后高亮回第一项");
+    // 回到第一页第一项后按左：越界，吃掉但不改状态。
+    let mut f = engine(&fx);
+    type_all(&mut f, "nihao");
+    let out = f.process_key(press(
+        Key::Arrow(ime_core::input::Arrow::Left),
+        Modifiers::NONE,
+        12,
+    ));
+    assert!(out.consumed, "组合中途的方向键不给应用，否则应用光标会乱跳");
+    assert_eq!(
+        out.preedit.text.as_str(),
+        "nihao",
+        "越界不移动，也不许把组合串擦了"
+    );
+    assert_eq!(out.candidates.selected, 0);
+}
+
+/// 串一变，旧高亮指向的就不是同一个词了 ⇒ 必须回第一项。
+#[test]
+fn retyping_resets_the_highlight() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    type_all(&mut e, "ni");
+    e.process_key(press(
+        Key::Arrow(ime_core::input::Arrow::Right),
+        Modifiers::NONE,
+        10,
+    ));
+    e.process_key(press(
+        Key::Arrow(ime_core::input::Arrow::Right),
+        Modifiers::NONE,
+        11,
+    ));
+    let out = type_char(&mut e, 'h', 12);
+    assert_eq!(
+        out.candidates.selected, 0,
+        "候选池重建后旧的高亮位置没有意义"
+    );
+}
+
 #[test]
 fn digit_selects_the_nth_candidate_and_keeps_the_remainder() {
     let fx = fix();

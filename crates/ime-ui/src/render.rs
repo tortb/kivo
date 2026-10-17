@@ -221,7 +221,7 @@ pub fn render_popup(ctx: &mut RenderCtx, req: &LayoutRequest<'_>, style: &Style,
     let items = usize::from(req.page.len).min(geo.items_per_row as usize);
     for i in 0..items {
         let x = (geo.pad_left + geo.item_pitch * i as u32) as f32 * s;
-        if u32::try_from(i).unwrap_or(u32::MAX) == req.selected {
+        if u32::try_from(i).unwrap_or(u32::MAX) == req.page.selected {
             fill(
                 pix,
                 capsule(x, cand_y, geo.highlight_w as f32 * s, cand_h),
@@ -357,7 +357,6 @@ mod tests {
         let req = LayoutRequest {
             page: page8(),
             preedit: "nihao",
-            selected: 0,
             show_comment: true,
         };
         let (w, h) = style.canvas(8);
@@ -397,6 +396,36 @@ mod tests {
         let path = format!("{dir}/r2-popup.png");
         std::fs::write(&path, pix.encode_png().expect("PNG 编码")).expect("存档写得出去");
         println!("截图存档：{path}");
+    }
+
+    /// D28=A 的渲染侧：高亮跟着**页上的** `selected` 走，不是永远亮第一格。
+    #[test]
+    fn highlight_follows_the_page_selection() {
+        let style = Style::DARK;
+        let mut page = page8();
+        page.selected = 2;
+        let req = LayoutRequest {
+            page,
+            preedit: "nihao",
+            show_comment: false,
+        };
+        let (w, h) = style.canvas(8);
+        let mut pix = Pixmap::new(w, h).expect("画布");
+        pix.fill(Color::from_rgba8(0, 0, 0, 255));
+        render_popup(&mut RenderCtx::new(), &req, &style, &mut pix);
+        let geo = style.geometry;
+        let cand_mid = geo.preedit_h + geo.gap + geo.candidate_h / 2;
+        let slot_right = |i: u32| geo.pad_left + geo.item_pitch * i + geo.highlight_w - 2;
+        assert_eq!(
+            pixel(&pix, slot_right(2), cand_mid),
+            style.colors.highlight.premultiply(),
+            "selected=2 ⇒ 第三个槽位该亮"
+        );
+        assert_eq!(
+            pixel(&pix, slot_right(0), cand_mid),
+            style.colors.candidate_bg.premultiply(),
+            "第一格不该还带着高亮"
+        );
     }
 
     /// 缩放倍率要真的乘进去（分数缩放那一版的入口；这里先钉整数倍）。
