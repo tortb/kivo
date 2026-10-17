@@ -161,6 +161,17 @@ XML 里读到的、与直觉不同的几条（**代码必须按这些写，不�
    Treeland（全是 wlroots 系）。**GNOME/Mutter 与 KWin 不在表内** ⇒ 本机当前
    ubuntu:GNOME 会话拿不到 `zwp_input_method_manager_v2` global，真机验收必须换 sway
    （或 Hyprland/niri/river，装哪个由用户定，见 §10 待决）。
+8. `zwp_input_method_keyboard_grab_v2` 的 `key` 事件参数是
+   `(serial, time, key, state)`，其中 **`time` 的粒度是毫秒**（XML 原话
+   "timestamp with millisecond granularity"，`virtual-keyboard` 的 `key` 请求同措辞）。
+   引擎那边的 `KeyEvent::time_us` 是**微秒**且契约是"会话内非递减"
+   （`crates/ime-core/src/engine.rs:26`）⇒ 前端负责换算，并对 `u32` 毫秒约 49 天一次的
+   回绕做夹取（`state.rs::engine_time`）。
+9. `repeat_info` 在 grab 建好后**立即下发**，且 XML 保证它**先于任何 `key` 事件**；
+   `rate`/`delay` 负值非法，`rate == 0` 表示关掉一切重复
+   ⇒ 状态机默认 `RepeatInfo::default()`（rate=0）是安全的：没收到就绝不自动重复。
+10. grab 的 `key`/`modifiers` 事件各带自己的 **serial**（这点跟 `commit(serial)` 无关，
+    别混用）；`commit` 的 serial 只数 `done`。
 
 ## 9. 开发顺序（每一步都要有能跑的证据）
 
@@ -183,3 +194,38 @@ XML 里读到的、与直觉不同的几条（**代码必须按这些写，不�
   事件循环下一轮（Spec 阶段 6 禁止"在协议回调中做耗时计算"）。
 - **R3 绝不吞键**：`unavailable` 事件、拿不到 `grab_keyboard`、xkb keymap 解析失败
   三条路都必须**立刻退回直通**（引擎侧已有 `catch_unwind` 兜底，见阶段 3）。
+
+### S1 / S2 落地记录（2026-10-17）
+
+**S1（绑定）**：三份 XML 由 `wayland_scanner::generate_interfaces!` /
+`generate_client_code!` **在库内 `proto` 模块现场生成**（没有 `build.rs`：0.31 的
+scanner 是过程宏，路径相对 `CARGO_MANIFEST_DIR`，比 build 脚本少一层）。
+模块形状照上游 `wayland-protocols/src/protocol_macro.rs` 抄：`__interfaces` 子模块 +
+`use self::__interfaces::*`，少一层就解析不到 `super::wl_*`。R1 的解法是把
+`text_input_v3` 生成在**同一模块树**里，`input_method_v2` 直接
+`use crate::proto::text_input_v3::client::*` —— 跨协议枚举编译通过即证据。
+判据命令与结果：`cargo test -p ime-frontend-wayland` → `interface_names_match_the_vendored_xml`
+**通过**（5 个 runtime 接口名逐字核对）。
+
+**S2（纯状态机 `state.rs`）**：不需要合成器，喂 `CompositorEvent`/`KeyInput` 断言
+`Request` 序列。18 项测试（含 1 项 S1、1 项接口可达）全绿，覆盖：
+
+| 判据 | 用例 |
+|---|---|
+| 激活只在 `done` 后生效 | `keys_are_forwarded_until_done_applies_activation` |
+| `commit` serial == 累计 `done` 条数 | `commit_serial_is_the_done_count` |
+| **serial 数错的反证** | `only_done_bumps_the_serial`（activate/unavailable 进计数就会翻车） |
+| 密码/PIN/hidden/sensitive 直通，且按下与抬起**成对**转发 | `password_and_pin_fields_pass_everything_through`、`sensitive_hints_also_pass_through` |
+| 一次按键**至多一次** commit | `one_key_produces_exactly_one_commit` |
+| 引擎没吃的键退回转发、抬起补发 | `unconsumed_key_is_forwarded_and_release_is_paired` |
+| 失焦/unavailable 清 preedit | `deactivate_clears_the_preedit`、`unavailable_takes_effect_immediately_and_clears_preedit` |
+| `activate` 重置上一轮 surrounding | `activate_resets_previous_surrounding` |
+| 自管自动重复（`rate>0` 才重复、`rate=0` 关掉） | `held_key_repeats_after_the_reported_delay`、`rate_zero_disables_auto_repeat` |
+| 毫秒→微秒换算 + `u32` 回绕不倒退（§8 第 8 条） | `engine_time_is_microseconds_and_never_goes_backwards` |
+| 翻译不出来的键不吞 | `unknown_key_is_forwarded_not_eaten` |
+
+三道门禁本轮实测：`cargo fmt --all --check` 无输出、`cargo clippy --workspace
+--all-targets -- -D warnings` 无告警、`cargo test --workspace` **0 failed**。
+
+**仍未做**：S3（`tests/mock_frontend.rs`）、S4（`loop_.rs` + `keysyms.rs` 真接线）、
+S5、S6。候选窗渲染属于阶段 7，本轮没动 `ime-ui`（草稿与 API 事实见 §7）。

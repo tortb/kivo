@@ -12,9 +12,6 @@
 use ime_core::EngineOutput;
 use std::mem::size_of;
 
-/// 前端与引擎之间的边界：直通输出的固定开销参照。
-///
-/// 阶段 6 用它做「一次按键最多拷贝一个 `EngineOutput`」的量级核对。
 /// 由仓库内 vendor 的协议 XML 现场生成的 client 绑定。
 ///
 /// 结构照 `wayland-protocols` 自己的 `protocol_macro.rs`：生成代码按
@@ -97,9 +94,11 @@ pub mod proto {
     }
 }
 
+pub mod state;
+
 /// 直通时交还给应用的 [`EngineOutput`] 占位大小（阶段 1 的接口契约检查用）。
 ///
-/// 阶段 1 的验收要求"占位基准能验证机制"，这条常数就是那时钉下的契约：
+/// 阶段 1 的验收要求「占位基准能验证机制」，这条常数就是那时钉下的契约：
 /// 直通输出必须是一个真的 `EngineOutput`，不能退化成一个字节。
 pub const PASSTHROUGH_OUTPUT_BYTES: usize = size_of::<EngineOutput>();
 
