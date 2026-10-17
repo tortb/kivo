@@ -575,21 +575,72 @@ impl Frontend {
     }
 }
 
-/// 打开词库并按产品默认档装配引擎（词库随进程活着，所以 `Box::leak` 成 `'static`）。
-pub fn open_engine(dict_path: &Path) -> Result<Engine, StartError> {
-    let dict = Dict::open(dict_path).map_err(|e| StartError::Dict(e.to_string()))?;
-    let prefixes = KeyPrefixes::from_dict(&dict)
-        .ok_or_else(|| StartError::Dict("前缀集合建不出来（词库结构不对）".to_string()))?;
-    let dict: &'static Dict = Box::leak(Box::new(dict));
-    let prefixes: &'static KeyPrefixes = Box::leak(Box::new(prefixes));
-    let mut engine = PinyinEngine::new(dict, prefixes);
-    // 产品默认档（决策 D24）：简拼开着，与 `ime-cli` 那行一致。
-    engine.attach_initials(true);
-    Ok(engine)
+/// 词库与前缀集合：`'static` 是刻意的，**整个进程只 `open` 一次**。
+///
+/// `EventLoop<'static, Data>` 要求状态是 `'static`，所以这里 `Box::leak` 一份映射。
+/// 重连**不能**再走一遍 `open`：那会每重连一次就多漏一份 38 MB 量级的 mmap，
+/// 所以 `Dicts` 由 `main` 拿着，`run` 每次拿 `&Dicts` 现建引擎。
+pub struct Dicts {
+    dict: &'static Dict,
+    prefixes: &'static KeyPrefixes,
+}
+
+impl Dicts {
+    /// 打开词库并建好前缀集合（只在进程启动时调用一次）。
+    pub fn open(dict_path: &Path) -> Result<Self, StartError> {
+        let dict = Dict::open(dict_path).map_err(|e| StartError::Dict(e.to_string()))?;
+        let prefixes = KeyPrefixes::from_dict(&dict)
+            .ok_or_else(|| StartError::Dict("前缀集合建不出来（词库结构不对）".to_string()))?;
+        Ok(Self {
+            dict: Box::leak(Box::new(dict)),
+            prefixes: Box::leak(Box::new(prefixes)),
+        })
+    }
+
+    /// 每次连接新建一个引擎：断线重连之后不该带着上一轮没打完的组合串。
+    #[must_use = "查询结果需要被使用"]
+    pub fn engine(&self) -> Engine {
+        let mut engine = PinyinEngine::new(self.dict, self.prefixes);
+        // 产品默认档（决策 D24）：简拼开着，与 `ime-cli` 那行一致。
+        engine.attach_initials(true);
+        engine
+    }
+}
+
+/// 这条错误值不值得重连。
+///
+/// 只有"**曾经连上过**之后断掉"这一类才重试；"这个会话根本不支持 input-method-v2"
+/// 重试一万次也不会变成支持 —— 那样一来 §9 的 S4 判据（明确报错 + 非 0 退出）会被
+/// 一分钟的重连噪声淹掉。
+#[must_use = "查询结果需要被使用"]
+pub fn is_transient(err: &StartError) -> bool {
+    matches!(
+        err,
+        StartError::Backend(_) | StartError::Dispatch(_) | StartError::Loop(_) | StartError::Io(_)
+    )
+}
+
+/// 重连退避：返回 `None` 表示放弃。
+///
+/// 0.5s 起、每次翻倍、封顶 5s；**连续** 12 次失败就退出，而不是变成长驻的僵尸循环 ——
+/// 半分钟内合成器都没回来的话，基本是会话真没了，那时候该让 systemd 的 `Restart=`
+/// 或者人来决定，不该由一个输入法进程自己无限转。
+#[must_use = "查询结果需要被使用"]
+pub fn retry_delay(consecutive_failures: u32) -> Option<Duration> {
+    const MAX_ATTEMPTS: u32 = 12;
+    const STEP_MS: u64 = 500;
+    const CAP_MS: u64 = 5_000;
+    if consecutive_failures >= MAX_ATTEMPTS {
+        return None;
+    }
+    let shifted = STEP_MS
+        .checked_shl(consecutive_failures.min(4))
+        .unwrap_or(u64::MAX);
+    Some(Duration::from_millis(shifted.min(CAP_MS)))
 }
 
 /// 起输入法主循环。返回只可能是**退出原因**；正常运行不会返回。
-pub fn run(engine: Engine) -> Result<(), StartError> {
+pub fn run(dicts: &Dicts) -> Result<(), StartError> {
     let conn = Connection::connect_to_env().map_err(StartError::Connect)?;
     let mut el: EventLoop<'static, Frontend> =
         EventLoop::try_new().map_err(|e| StartError::Io(io::Error::other(e.to_string())))?;
@@ -597,7 +648,7 @@ pub fn run(engine: Engine) -> Result<(), StartError> {
     let mut queue: EventQueue<Frontend> = conn.new_event_queue();
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
-    let mut data = Frontend::new(registry, engine);
+    let mut data = Frontend::new(registry, dicts.engine());
 
     // 1) 收一轮 global，然后**先判定能不能接管**，再碰键盘。
     queue.roundtrip(&mut data).map_err(dispatch_err)?;
@@ -659,4 +710,44 @@ pub fn run(engine: Engine) -> Result<(), StartError> {
 
 fn dispatch_err(e: DispatchError) -> StartError {
     StartError::Dispatch(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 退避曲线本身要可测：重连逻辑跑不跑得到，取决于有没有合成器，但"什么时候放弃"
+    /// 是一个纯函数，没有理由留在未验证状态。
+    #[test]
+    fn backoff_doubles_then_caps_and_eventually_gives_up() {
+        assert_eq!(retry_delay(0), Some(Duration::from_millis(500)));
+        assert_eq!(retry_delay(1), Some(Duration::from_millis(1_000)));
+        assert_eq!(retry_delay(3), Some(Duration::from_millis(4_000)));
+        assert_eq!(
+            retry_delay(4),
+            Some(Duration::from_millis(5_000)),
+            "封顶 5 秒"
+        );
+        assert_eq!(retry_delay(11), Some(Duration::from_millis(5_000)));
+        assert_eq!(retry_delay(12), None, "连续 12 次不起就撒手");
+    }
+
+    /// 判据那条"明确退出"靠这个谓词守住：不支持协议/没 keymap/连不上，都不是重试能治的。
+    #[test]
+    fn only_a_dropped_connection_is_worth_retrying() {
+        assert!(
+            is_transient(&StartError::Io(io::Error::other("循环初始化失败"))),
+            "断了就重连"
+        );
+        for fatal in [
+            StartError::NoInputMethodManager,
+            StartError::NoSeat,
+            StartError::NoKeymap,
+        ] {
+            assert!(
+                !is_transient(&fatal),
+                "这一类重试到明天也不会变成支持：{fatal}"
+            );
+        }
+    }
 }

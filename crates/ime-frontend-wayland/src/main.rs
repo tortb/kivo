@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use ime_frontend_wayland::loop_;
 
 /// 开发期默认词库（跟 `scripts/ci.sh`、黄金集同一个产物），装到系统里之后由
 /// `--dict` 或 `RUST_IME_DICT` 指定。
@@ -47,19 +50,38 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let engine = match ime_frontend_wayland::loop_::open_engine(&path) {
-        Ok(engine) => engine,
+    // 词库整个进程只开一次：`run` 每次重连只需新建引擎，不需要重新映射 38 MB。
+    let dicts = match loop_::Dicts::open(&path) {
+        Ok(dicts) => dicts,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(1);
         }
     };
-    match ime_frontend_wayland::loop_::run(engine) {
-        // 正常情况下 `run` 不返回；返回就说明连接断了。
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::from(1)
+    // 任务 6：断线重连。合成器重启（或从 headless 换到真会话）时进程不该跟着没，
+    // 但也不许无限转 —— 退避与放弃条件都在 `loop_::retry_delay` 里。
+    let mut failures = 0u32;
+    loop {
+        let started = Instant::now();
+        let Err(err) = loop_::run(&dicts) else {
+            return ExitCode::SUCCESS;
+        };
+        eprintln!("{err}");
+        // "这个会话不支持"不是靠重试能解决的：直接退出，把 §9 的 S4 判据保持成
+        // "一句明确的话 + 非 0 退出码"，而不是变成一分钟的重连噪声。
+        if !loop_::is_transient(&err) {
+            return ExitCode::from(1);
         }
+        // 撑过半分钟才算"真连上过又断了"，退避归零（合成器重启属于这类）。
+        if started.elapsed() >= Duration::from_secs(30) {
+            failures = 0;
+        }
+        failures += 1;
+        let Some(delay) = loop_::retry_delay(failures) else {
+            eprintln!("连续 {failures} 次起不来，退出；要自动拉起请交给 systemd user unit（见 docs/phase-6.md §12）");
+            return ExitCode::from(1);
+        };
+        eprintln!("{delay:?} 后第 {} 次尝试", failures + 1);
+        std::thread::sleep(delay);
     }
 }

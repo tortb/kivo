@@ -1,0 +1,21 @@
+[Unit]
+Description=Rust 拼音输入法（Wayland input-method-v2 前端）
+# 只在图形会话里活：合成器没起来之前连不上，起来了才有 WAYLAND_DISPLAY。
+PartOf=graphical-session.target
+After=graphical-session.target
+BindsTo=graphical-session.target
+
+[Service]
+Type=simple
+# 词库随包分发（许可证路线 A），装在用户目录下；换机器只改这一行。
+Environment=RUST_IME_DICT=%h/.local/share/rust-ime/zh-rime-ice.ridx
+ExecStart=%h/.local/bin/ime-frontend-wayland
+# 进程自己先退避重连（0.5s→5s，连续 12 次失败才退出，见 loop_::retry_delay）；
+# 走到 systemd 这一步说明它已经放弃了，所以这里等 2 秒再拉一次，而不是立刻打满。
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=graphical-session.target

@@ -160,7 +160,7 @@ XML 里读到的、与直觉不同的几条（**代码必须按这些写，不�
 7. **支持矩阵**：Cage、COSMIC、Hyprland、Jay、Labwc、Mir、niri、phoc、**river**、**Sway**、
    Treeland（全是 wlroots 系）。**GNOME/Mutter 与 KWin 不在表内** ⇒ 本机当前
    ubuntu:GNOME 会话拿不到 `zwp_input_method_manager_v2` global，真机验收必须换 sway
-   （或 Hyprland/niri/river，装哪个由用户定，见 §10 待决）。
+   （或 Hyprland/niri/river，装哪个由用户定，见 §13）。
 8. `zwp_input_method_keyboard_grab_v2` 的 `key` 事件参数是
    `(serial, time, key, state)`，其中 **`time` 的粒度是毫秒**（XML 原话
    "timestamp with millisecond granularity"，`virtual-keyboard` 的 `key` 请求同措辞）。
@@ -344,27 +344,91 @@ $ echo $?
 三道门禁本轮实测：`cargo fmt --all --check` 通过、`cargo clippy --workspace
 --all-targets -- -D warnings` 无告警、`cargo test --workspace` **201 passed / 0 failed**。
 
-## 10. 待决（Spec 未覆盖，等你选，我没有擅自定）
+## 11. 客户端库事实（读 crate 源码，不凭记忆）
+
+| # | 事实 | 出处 | 对代码的影响 |
+|---|---|---|---|
+| 1 | `wayland-client` 0.31.15 **没有** `Display` 类型，连接对象是 `Connection` | `wayland-client-0.31.15/src/conn.rs:38` | 全部按 `Connection` 写 |
+| 2 | 0.31 **删掉了 calloop 集成**（无 `WaylandSource`/`DataInit`/`PostLoop`，features 只有 `dlopen/libwayland_1_23/system`） | `wayland-client-0.31.15/CHANGELOG.md:56-57`、`Cargo.toml:38-41` | 不为此新增 `calloop-wayland-source` 依赖（0.3 要求新依赖有理由），用 `AsFd` + `prepare_read` + `dispatch_pending` + `EventLoop::dispatch(timeout)` 自己搭 |
+| 3 | `new_id` 请求**直接返回 proxy**，不是 `Result<T, BindError>` | `wayland-scanner-0.31.11/src/client_gen.rs:267-273` | `get_input_method`/`grab_keyboard`/`create_virtual_keyboard` 都不做 `?` |
+| 4 | `EventQueue::new` 是 `pub(crate)`；队列只能由 `Connection::new_event_queue()` 造 | `wayland-client-0.31.15/src/event_queue.rs:365`、`conn.rs:106` | 循环结构照此写 |
+| 5 | `Dispatch<I, UserData, State = Self>`：`UserData` 是 per-object 的 `&U`，事件参数是 `I::Event`（不是 `WEnum` 包的） | `event_queue.rs:95-135` | 每个绑定的接口都要有一个 `Dispatch` 实现（哪怕空的）；我们统一用 `()` 当 udata |
+| 6 | `ReadEventsGuard` **必须在 poll 之前创建**；drop 它 = 取消这次预备读；无事件可读时 `read()` 返回 WouldBlock | `wayland-backend-0.3.17/src/client_api.rs:320-352` | 主循环里守建在 `el.dispatch()` 之前，超时那轮忽略 `read()` 的结果 |
+| 7 | calloop 0.14.5 的循环类型是 `EventLoop`（没有 `Loop`），定时器是 `Timer`（**没有** `TimerSource`/`TimerHandle`，重排只能靠回调返回 `TimeoutAction`） | `calloop-0.14.5/src/loop_logic.rs:378-440`、`sources/timer.rs:51-106` | 自管重复不注册 timer 源，改用 `dispatch` 的 timeout（见 `loop_.rs` 模块头第 3 条） |
+| 8 | calloop 的错误类型叫 `calloop::Error`（不是 `LoopError`），注册源失败是 `InsertError` | `calloop-0.14.5/src/lib.rs:156` | `StartError::Loop`/`StartError::Io` 分别接 |
+| 9 | `keymap` **事件**的 fd 是 `OwnedFd`，`keymap` **请求**要的是 `BorrowedFd`，两边 `size` 都还是独立的 `u32` | `wayland-scanner-0.31.11/src/common.rs:202-207`、`client_gen.rs:56/171/215` | 我们 `File::from(fd)` 读文本（安全），再 `file.as_fd()` 复述给 virtual-keyboard，复述前 `rewind()` |
+| 10 | `virtual-keyboard-unstable-v1.xml` **不定义** `key_state` 枚举（`state` 是裸 `uint`），值只能取它所镜像的 `wl_keyboard.key_state`：`released=0`/`pressed=1` | 本仓库 vendor 的 XML `:66` + `wayland.xml:2652-2666` | `VK_RELEASED`/`VK_PRESSED` 两个常数写明出处 |
+| 11 | `create_virtual_keyboard` 与 `get_input_method` 的参数是 **`seat`**（不是 surface）；只有 `get_input_popup_surface` 要 `wl_surface` | vendor XML `:100-110`、`:477-484`、`:312-323` | popup 需要额外绑 `wl_compositor` 造 surface |
+
+## 12. S5 启动方式与重连（本轮落地）
+
+**进程内重连**（`main.rs` + `loop_::retry_delay`）：`run()` 返回即"这一轮连接断了"，
+`main` 打错误、退避、再进 `run()`。规则：
+
+- **先分"起不来"与"断了"**（`loop_::is_transient`）：只有 `Backend`/`Dispatch`/`Loop`/`Io`
+  这类"连上过之后断掉"才重连；`NoInputMethodManager`/`NoSeat`/`NoKeymap`/`Connect`/`Dict`
+  这类**重试到明天也不会变成支持**，直接非 0 退出。不加这条的话 §9 的 S4 判据会被
+  一分钟的重连噪声淹掉 —— 实测加上之后仍然是"三行明确信息 + 退出码 1 + 零条重连日志"。
+- 退避 0.5s 起、每次翻倍、封顶 5s；
+- **连续** 12 次失败 ⇒ 退出码 1 并打印"交给 systemd 决定"，不变成无限转的僵尸循环；
+- 撑过 30 秒的那一轮算"真连上过又断了"，计数归零（合成器重启属于这类）；
+- 重连**只新建引擎**（`Dicts::engine()`），词库不重新 `open` —— `EventLoop<'static, Data>`
+  要求状态 `'static`，所以词库是启动时一次 `Box::leak`，每次重连再 leak 一份就是
+  每轮多漏 38 MB 量级的映射。
+
+两个纯函数都有单测（`backoff_doubles_then_caps_and_eventually_gives_up`、
+`only_a_dropped_connection_is_worth_retrying`）：重连"跑不跑得到"取决于有没有合成器，
+但"什么时候放弃、什么情况该放弃"没有理由留在未验证状态。
+
+**两种启用方式**（文件在仓库里，二选一，别同开）：
+
+| 方式 | 文件 | 装法 | 取舍 |
+|---|---|---|---|
+| systemd user unit | `deploy/systemd/user/rust-ime.service` | `install -Dm644 deploy/systemd/user/rust-ime.service ~/.config/systemd/user/` 然后 `systemctl --user enable --now rust-ime.service` | 挂了会重启（`Restart=on-failure`，等进程自己的 12 次退避走完）；`BindsTo=graphical-session.target` 保证只在图形会话里活 |
+| 合成器 exec | `deploy/sway/config.d/rust-ime.conf` | 拷到 `~/.config/sway/config.d/`，下次进 sway 生效 | 跟着 sway 起，简单直接；sway 退出/崩溃时不会拉回来 |
+
+两条都只设 `RUST_IME_DICT` 指到随包分发的词库（许可证路线 A），二进制默认路径
+`~/.local/bin/ime-frontend-wayland`；`cargo build --release` 之后 `cp target/release/ime-frontend-wayland ~/.local/bin/`。
+
+**已知缺口（写清楚，不含糊）**：`GlobalRemove`（拔键盘/合成器热撤 global）现在**故意不处理** ——
+半吊子的局部失效最容易留下一个握着不放的 grab；连接断开会走上面的重连路径，
+但"global 撤了而连接没断"这一种目前没有专门用例，真机 S6 时一起看。
 
 
-- **D26 候选页怎么走到渲染**：input-method-v2 **没有**"把候选发给合成器"的请求
-  （popup 表面由我们自己画，见 §8 第 5 条），而现在的状态机把 `EngineOutput.candidates`
-  **丢掉了**（`Request` 里没有对应项）。三个选项：
+## 13. 决策记录（本轮已裁的两条）
 
-  | 选项 | 做法 | 取舍 |
-  |---|---|---|
-  | A（推荐） | `ImState` 存一份 `last_candidates: CandidatePage`（它是 `Copy`），暴露 `candidates()` | 改动最小、零分配；循环在每次按键后读它并触发重绘 |
-  | B | `Request::ShowCandidates{..}` | 层级错位：这不是发给合成器的协议请求，会让 Mock 的断言序列掺进非协议项 |
-  | C | 循环自己持有引擎、绕过状态机查候选 | 破坏"协议回调里不做决策"，且引擎已 move 进 `ImState`，要改所有权形状 |
+- **D26 = A（用户裁，已落地 `3660a0f`）**：候选不走协议请求（v2 没有"把候选发给合成器"
+  这回事，popup 由客户端自己画，见 §8 第 5 条），而是留在状态机里由事件循环取去重绘：
+  `ImState::candidates()` 返回 `CandidatePage`（`Copy`，零额外分配）。
+  呈现规则只写一条 —— **没有组合串就没有候选**，跟着 `last_preedit` 走；不在每条直通路径
+  各清一次，那种写法漏一条就是旧候选挂在屏上。
+  被否掉的 B（`Request::ShowCandidates`）是层级错位：它不是发给合成器的请求，
+  会让 Mock 的断言序列掺进非协议项；C（循环自己持引擎）破坏"协议回调里不做决策"，
+  且引擎已 move 进 `ImState`，要动所有权形状。
+- **D27 = A（用户裁：装 sway 跑真连接）**。**当前卡在这里**：本机 `sudo` 需要交互密码，
+  我不能替你输入，所以三个包都还没装上（仓库里有货：`sway 1.11-3`、`foot 1.25.0-1`、
+  `wtype 0.4-3build1`）。需要你在终端里跑一次：
 
-  不选也不影响 S4/S5（那两步不画候选窗），但**阶段 7 一开工就要用**，所以先摆出来。
-- **装哪个合成器做 S6 真机验收**：sway（最省事）/ Hyprland / niri / river。需要你授权安装。
-- **D27 `loop_.rs` 那半怎么验**（现在的状态：编译 + clippy 过，运行路径未验证）：
-  | 选项 | 做法 | 取舍 |
-  |---|---|---|
-  | A | 装 sway，在临时会话里跑真连接（就是 S6） | 证据最强，但要你授权动系统包，且会占用你的机器 |
-  | B | 用 `wayland-client` 自带的**测试后端**（`backend::Testing`）在进程内造一个假合成器，把 `Dispatch` 回调和请求序列喂给它 | 不需要合成器、不需要装包，能验"global→IM→grab→key→请求"这条接线的正确性；但它是**新引入的验证手段**，按你定的规矩我得先说明必要性再等你认可 |
-  | C | 先不动，等阶段 7 渲染接上再一起上真机 | 最省时间，但 `loop_.rs` 会长期停在"只过了编译"这一档 |
-  我倾向 **B**（不碰你的系统、又把"未验证"的范围从整个 S4 缩到真机才有的时序行为）；
-  需要装包的话 A 才是唯一能覆盖 §9 S6 那三条的路径。**你定。**
+  ```sh
+  sudo apt install --no-install-recommends sway foot wtype
+  ```
+
+  装完之后 S6 的验证计划（**不需要你退出当前 GNOME 会话**：wlroots 支持在已有 Wayland
+  会话里嵌套跑，也可以用 `WLR_BACKENDS=headless` 完全无窗口地跑）：
+
+  1. 起一个 sway（嵌套或 headless）；
+  2. 在里面起 `ime-frontend-wayland` —— 这一步就把 `loop_.rs` 里"global 存在之后"
+     那半从"只过了编译"变成"真连上、真收到 keymap、真建了 grab/vkbd"；
+  3. 用 `wtype`（走 `virtual-keyboard-unstable-v1`，正是我们转发用的那个接口）注入
+     `nihao` + 空格，在 `foot` 里看是否落字；
+  4. §9 S6 那三条（整句上屏、≥15 键/秒 1 分钟无丢键无乱序、按键→preedit P99 < 5ms）
+     才第一次有真数字；顺带验掉 §12 末尾那条已知缺口之外的两个未决项：
+     `virtual-keyboard` 是否接受我们复述的 keymap、合成器会不会自己发 `Repeated`
+     （若发，自管重复与之叠加 —— 这是唯一会让"按住不放"出双倍字的坑）。
+  5. 候选窗**画面**这一层不在 S6 里（那是阶段 7 的渲染），S6 只验"文本上屏对不对、
+     时序丢不丢键"。
+
+  备选方案 B（`wayland-client` 的进程内 `Testing` 后端造假合成器）仍然留着：如果你不想
+  动系统包，那条路能在不装任何东西的前提下覆盖上面第 2 步的大部分。A 的好处是第 3–5 步
+  只有真合成器能给。
 
