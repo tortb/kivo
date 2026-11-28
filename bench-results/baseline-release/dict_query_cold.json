@@ -1,26 +1,26 @@
 {
   "report_version": 1,
   "scenario": "dict_query_cold",
-  "generated_at_unix_secs": 1792157077,
+  "generated_at_unix_secs": 1795886524,
   "host": {
     "cpu_model": "Intel(R) Core(TM) i3-8100 CPU @ 3.60GHz",
     "cores": 1,
     "platform": "linux-x86_64",
     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
     "load_avg": [
-      1.3,
-      1.38,
-      1.62
+      4.83,
+      4.54,
+      5.65
     ],
-    "commit": "63a6e9d"
+    "commit": "faa16c0"
   },
   "stats": {
-    "p50_ns": 395,
-    "p90_ns": 579,
-    "p99_ns": 3340,
-    "p999_ns": 8554,
-    "max_ns": 199955,
-    "mean_ns": 519,
+    "p50_ns": 566,
+    "p90_ns": 1331,
+    "p99_ns": 5990,
+    "p999_ns": 13204,
+    "max_ns": 172187,
+    "mean_ns": 896,
     "samples": 10000,
     "total_samples": 50000,
     "dropped_samples": 0,

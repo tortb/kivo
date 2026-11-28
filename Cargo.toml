@@ -44,5 +44,9 @@ debug = 1
 [profile.release]
 opt-level = 3
 debug = 1
-# 阶段 3 实测：thin LTO + codegen-units=1 的体积/延迟对比与 panic=abort 结论见 docs/test-report.md §10。
-# 当前保持默认（无 LTO），等测量通过后再启用。
+# 阶段 3 实测（2026-11-29）：thin LTO + codegen-units=1 的体积/延迟对比见 docs/test-report.md §10，
+# 结论为启用。
+# 不启用 panic = abort：引擎的「绝不吞键」兜底是 catch_unwind（ime-core::engine_impl::guard），
+# abort 会把一次 panic 直接升级为进程死亡。
+lto = "thin"
+codegen-units = 1

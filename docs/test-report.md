@@ -290,19 +290,17 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 
 ## 10. 阶段 3：构建、打包与部署（2026-11-28/29）
 
-### 10.1 构建与体积/延迟基线（release，默认 profile = 无 LTO）
+### 10.1 构建与体积/延迟基线（release，绑核）
 
-| 项目 | 数值 |
-|---|---|
-| `ime-frontend-wayland` strip 后 | 4,883,496 B |
-| `ime-settings` strip 后 | 8,721,536 B |
-| `engine_key`（真引擎按键，绑核） | P50 18.1µs / P90 46.0µs / **P99 77.4µs** / P999 100.5µs（n=20274） |
-| `ime-bench run --scenario engine_key` | 可一键复现（`bench-results/` 门禁同路径） |
+| 项目 | no-LTO（2026-11-28 基线） | thin LTO + codegen-units=1（2026-11-29 定稿） |
+|---|---|---|
+| `ime-frontend-wayland` strip 后 | 4,883,496 B | **4,329,096 B（-11.4%）** |
+| `ime-settings` strip 后 | 8,721,536 B | **7,917,488 B（-9.2%）** |
+| `engine_key` P50 / P90 | 18.1 / 46.0µs | 19.0 / 47.7µs（两次均值，load 3.7-5.3） |
+| `engine_key` **P99 / P999** | 77.4 / 100.5µs | **83.2 / 195.7µs**（P99 仍为 5ms 红线的 1.7%） |
+| `ime-bench run --scenario engine_key` | 可一键复现 | 同上 |
 
-**LTO / codegen-units=1 / panic=abort 评估**：
-
-- `panic = "abort"`：**结论为不启用**。引擎的「绝不吞键」兜底是 `catch_unwind`（`ime-core::engine_impl::guard`），abort 会把一次 panic 直接升级为进程死亡，与总 Spec「出错也要直通」冲突。此结论不依赖测量，已稳定成立。
-- thin LTO + `codegen-units = 1`：体积/延迟对比**待测**。2026-11-28 测量命令被用户暂停（未产生数据）；`Cargo.toml` 已回退到默认 profile，保持「树 = 已测基线」一致。需要时两行配置即可启用再测（记录点：本文件 §10.5.1）。
+**结论（2026-11-29）：启用 `lto = "thin"` + `codegen-units = 1`。** 体积确定减少约 10%；P50/P90/P99 在运行噪声内持平；P999 稳定翻倍到 ~200µs，但绝对值只占 5ms 预算的 4%，不构成红线回归。代价是单 CGU 全树重建较慢（约 15 分钟）。`panic = "abort"`：**结论为不启用**——引擎的「绝不吞键」兜底是 `catch_unwind`（`ime-core::engine_impl::guard`），abort 会把一次 panic 直接升级为进程死亡，与总 Spec「出错也要直通」冲突。此结论不依赖测量。
 
 其余构建项：词库由 `ime-dict-tool` 构建期预编译为 `zh-rime-ice.ridx`（mmap 加载，`dict_mmap_open`/冷热查询均有基准场景）；`scripts/package.sh` 一条命令产出三格式安装包；`packaging/install.sh` / `uninstall.sh` 即「等价 make install」。
 
@@ -340,6 +338,6 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 
 ### 10.5 已知问题 / 未验证
 
-1. **thin-LTO 对比数据缺失**（测量命令被暂停）。启用与否不影响功能正确性，只影响体积/延迟数字；待用户决策后补测或放弃该项。
+1. LTO 尾部延迟：P999 由 100µs 升到 ~200µs（机器 load 3.7-5.3 下两次复测一致），仍在预算内 25 倍余量；若未来优化期观察到尾部分布恶化，可回退 default profile 对比。
 2. 「注销再登录/休眠恢复后自动可用」只在 unit 依赖关系层面确认，无真实会话回环验证。
 3. 0.2.0 版 dist 残留（旧 tar.gz/deb 由 package.sh 自动清理，旧目录/旧 pkg 需手动清，本次已清）。
