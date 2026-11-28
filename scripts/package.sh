@@ -124,6 +124,7 @@ depend = libxkbcommon
 depend = systemd-libs
 depend = gcc-libs
 depend = wayland
+depend = libglvnd
 optdepend = noto-fonts-cjk: system-wide CJK font (package bundles Noto Sans CJK already)
 provides = rustime
 conflicts = rustime-git

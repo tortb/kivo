@@ -32,7 +32,7 @@ cd rustime-0.2.0-linux-x86_64
 
 ```sh
 sudo dpkg -i rustime_0.2.0_amd64.deb
-sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / wayland）
+sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / wayland / libegl1 / libgl1）
 systemctl --user daemon-reload
 systemctl --user enable --now rust-ime.service
 ```
@@ -95,6 +95,15 @@ systemctl --user enable --now rust-ime.service
 journalctl --user -u rust-ime -f
 ```
 
+### 图形设置
+
+```sh
+ime-settings          # 独立进程；改完点「保存并应用」
+```
+
+设置窗口与输入主进程完全隔离：它只写 `theme.toml` 和用户词典文件，输入法靠
+mtime 热重载（见 §4）。窗口本身用纯 Rust 的 egui，不依赖 GTK/Qt。
+
 ### GNOME / KDE / X11
 
 本版本**不支持**。请勿在这些会话里启用本 unit：进程会明确报
@@ -150,9 +159,44 @@ prev_page = ["minus", "comma", "PageUp", "Left"]
 # select_third = "'"            # 可选
 toggle_mode = ["Shift"]          # 目前引擎只认 Shift
 
+[input]
+# page_size = 5                  # 1..=9；不写则用 [dark.geometry].items_per_page
+default_mode = "chinese"         # chinese / english（下次启动生效）
+punctuation = "fullwidth"        # fullwidth / halfwidth
+
+[fuzzy]
+n_ng = true                      # 前后鼻音总开关；关掉后下面三项才细分
+an_ang = true
+en_eng = true
+in_ing = true
+l_n = false
+z_zh = true
+c_ch = true
+s_sh = true
+f_h = false
+penalty = 1.5
+
+[advanced]
+log_level = "info"               # error / warn / info / debug
+perf_stats = false               # 等价于 RUST_IME_TRACE=1
+
 [dark.colors]
 # 全部颜色都是 #RRGGBB / #RRGGBBAA；深浅两套各自一段。
 ```
+
+`input`、`fuzzy` 与 `advanced` 保存后**热重建引擎**（无需重启）；
+`dark/light` 只换渲染层。坏配置回退上一份并在日志里说明。
+
+### 用户词典
+
+`ime-settings` 的「词库」页管理 `~/.local/share/rustime/user.dict.tsv`：
+
+```text
+词<TAB>拼音<TAB>权重
+你好	ni hao	100
+```
+
+支持查看、增删、导入、导出；本阶段只做文件管理，排序学习在阶段 5 接入。
 
 `theme.toml` 里同时有 `[dark]` 与 `[light]` 两段完整主题，可各自微调。
 
@@ -190,5 +234,5 @@ RUST_IME_TRACE=1 ime-frontend-wayland --dict /usr/share/rustime/zh-rime-ice.ridx
 - 竖排候选只留了配置接口，布局未实现。
 - 毛玻璃依赖合成器能力；sway 不提供背景模糊，当前降级为半透明纯色 + 1px 亮边 + 投影。
 - 软键盘按钮只触发 hook（`RUSTIME_KEYBOARD`），完整软键盘不在本次范围。
-- 设置按钮启动 `ime-settings`；设置 GUI 尚未实现（阶段 8），当前只会打印说明。
+- 设置按钮启动 `ime-settings`；托盘图标尚未实现。
 - 弹出位置由合成器按光标矩形决定；屏幕边缘翻转由合成器处理，客户端不越权摆放。

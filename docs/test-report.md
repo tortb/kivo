@@ -248,3 +248,42 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 7. 应用侧已验证 foot、Chrome 151、GTK3 原生 entry；Firefox、Electron/VS Code、
    LibreOffice、Qt 原生应用、微信/QQ 仍未在本环境自动化验证。Firefox 本机只有 snap 包，
    当前自动化 shell 里 snap-confine 因缺 `cap_dac_override` 直接拒绝启动，未能进入嵌套会话。
+
+## 9. 阶段 2：配置 GUI 与热加载（2026-11-28）
+
+对应 Spec：`pinyin-ime-next-spec..md` §5。
+
+### 9.1 交付
+
+* `ime-settings` 从「打开 TOML」升级为独立 egui 设置窗口：输入、模糊音、词库、外观、高级、关于六页。
+* 单一配置文件仍是 `theme.toml`，新增 `[input]` / `[fuzzy]` / `[advanced]`；GUI 只是编辑器，手改文件等价。
+* 保存采用「临时文件 + rename」原子替换；保存前自检一遍 TOML。
+* 坏配置：GUI 横幅提示并拿默认值启动，**不覆盖原文件**；输入法热重载失败保留上一份。
+* 模糊音逐条开关（n/ng 总开关 + an/en/in、l/n、z/zh、c/ch、s/sh、f/h）接到核心
+  `FuzzyToggles`；默认前后鼻音 + 平翘舌，和 Spec 一致。
+* 引擎相关字段（页容量、模糊音、默认中/英、全/半角标点）热重载时**重建引擎**并清空当前
+  preedit；主题类字段只换渲染层。
+* 用户词典文件 `~/.local/share/rustime/user.dict.tsv`：查看、增删、导入、导出；
+  排序学习尚未接引擎（阶段 5）。
+* 日志级别与逐帧耗时开关落到 `[advanced]`；`RUST_IME_TRACE=1` 仍可强制打开。
+
+### 9.2 验收命令与结果
+
+| 项目 | 命令 | 结果 |
+|---|---|---|
+| 单元/集成 | `cargo test --workspace` | **286 passed / 0 failed**（2026-11-28） |
+| 静态检查 | `cargo fmt --check`、`cargo clippy --workspace --all-targets -D warnings` | 通过 |
+| 核心基线 | `cargo bench -p ime-core` | 关模糊音 P50 22.7 / P99 70.2µs；默认开模糊音 P50 26.7 / P99 **95.2µs（×1.36）** |
+| 窗口真跑 | headless sway + `ime-settings` | `swaymsg` 树出现 `RustIME 设置`；浅/深截图 `docs/preview/settings-{light,dark}.png` |
+| 热重载（真机链） | `/tmp/hot-reload.sh`（sway+vkbd+foot+IME） | **5/5 PASS**：初始输入、引擎热重建、每页 5 条生效、模糊音开、坏配置保留上一份且进程存活 |
+| 配置模型 | `cargo test -p ime-settings` | 7 passed：保存往返、坏文件不覆盖、重置、用户词典往返/坏行跳过、校验 |
+| 配置语义 | `cargo test -p ime-config` | 14 passed：缺字段默认、page_size 夹取、模糊音映射、引擎字段差异检测 |
+
+### 9.3 已知问题 / 未验证
+
+1. **「打开 GUI 不引起输入 P99 上升」没有同机 A/B 数字。** 架构上 GUI 是独立进程、不链接引擎，
+   只写文件；但本轮机器 load 5.96，测不出可信的 5% 分辨率。标未验证。
+2. 用户词典只到文件管理层，**不参与排序**；阶段 5 接引擎后才有「越常选越靠前」。
+3. 中英切换键仍只支持 Shift；翻页键可配，但「其它切换键」只是存进配置、不生效。
+4. GUI 的导入/导出用文本路径输入，没有原生文件选择框（避免再引一个 GTK 级依赖）。
+5. 默认每页仍是 8 条（沿用现有视觉设计），Spec 建议的 5 条可在 `[input].page_size` 改。

@@ -13,9 +13,10 @@
 | Wayland 前端（`zwp_input_method_v2` + virtual keyboard） | 完成（`docs/phase-6.md` / `phase-7.md`） |
 | 候选窗（双胶囊、深浅主题、动效、分数缩放） | 完成（`docs/phase-9.md`） |
 | 配置 / 主题热重载 / portal 配色 | 完成（`ime-config` + `assets/themes/theme.toml`） |
+| 图形设置（输入 / 模糊音 / 词库 / 外观 / 高级） | 完成（`ime-settings`，egui 独立进程） |
 | 打包（tarball / Arch / Debian） | 完成（`packaging/`、`scripts/package.sh`） |
 | IBus 前端（GNOME / KDE / X11） | **未完成（骨架）**，总 Spec 阶段 9 |
-| 设置 GUI、托盘、云输入、竖排、完备软键盘 | 未完成，见 `docs/test-report.md` §8 |
+| 托盘、云输入、竖排、完备软键盘 | 未完成，见 `docs/test-report.md` §8 |
 
 **当前可用的会话**：sway / Hyprland / niri / river 等提供
 `zwp_input_method_manager_v2` 的 wlroots 系合成器。
@@ -31,6 +32,11 @@ cargo run -q -p ime-dict-tool -- build --report build/zh-rime-ice-report.txt
 # 2) 离线预览候选窗（出 PNG 到 docs/preview/）
 cargo run -p ime-preview
 cargo run -p ime-preview -- --bench 20000 --scale 2    # 渲染 P50/P99
+
+# 2b) 图形设置（独立进程；保存后输入法热重载）
+cargo run -p ime-settings
+# 无显示环境可只验证窗口与截图：
+# RUSTIME_SETTINGS_SCREENSHOT=/tmp/settings.png ...（需要合成器）
 
 # 3) 真机：在 sway/Hyprland 会话里
 cargo run -p ime-frontend-wayland -- --dict build/zh-rime-ice.ridx
@@ -61,7 +67,7 @@ crates/
   ime-ui/              主题 token / 布局 / tiny-skia + cosmic-text 渲染
   ime-preview/         离线预览与渲染基准
   ime-config/          TOML 配置、portal 配色、热重载
-  ime-settings/        设置进程（当前生成/打开 theme.toml）
+  ime-settings/        图形设置进程（egui；配置/用户词典，保存即热重载）
   ime-bench/           延迟采集器、基准与红线门禁
 assets/                字体、SVG 图标、默认主题
 packaging/             systemd unit、安装/卸载、PKGBUILD、deb
