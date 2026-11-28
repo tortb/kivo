@@ -17,6 +17,7 @@ use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use ime_core::fuzzy::{FuzzyConfig, FuzzyTable};
 use ime_core::prefix::KeyPrefixes;
 use ime_core::{Dict, ImeEngine, Key, KeyEvent, Modifiers, PinyinEngine};
 
@@ -118,6 +119,21 @@ fn main() {
         elapsed.as_secs_f64() * 1e3,
         (keys.n + commits.n) as f64 / elapsed.as_secs_f64()
     );
+
+    // 产品默认档：前后鼻音 + 平翘舌都开。单独跑一组，别把成本藏在"可选功能"里。
+    let fuzzy = FuzzyTable::new(&FuzzyConfig::default());
+    let mut engine = PinyinEngine::new(&dict, &prefixes);
+    engine.attach_initials(true);
+    engine.attach_fuzzy(Some(&fuzzy));
+    let (fuzzy_keys, fuzzy_commits) = run_load(&mut engine);
+    println!(
+        "fuzzy(default) keys: P50 {:.1} µs / P99 {:.1} µs / P99.9 {:.1} µs (×{:.2} P99) / commit P99 {:.1} µs",
+        fuzzy_keys.p50,
+        fuzzy_keys.p99,
+        fuzzy_keys.p999,
+        fuzzy_keys.p99 / keys.p99,
+        fuzzy_commits.p99
+    );
     println!(
         "rss: {} MB",
         rss_kb().map_or_else(|| "?".into(), |kb| format!("{:.1}", kb as f64 / 1024.0))
@@ -191,4 +207,24 @@ fn fail(message: &str) -> ! {
          --report build/zh-rime-ice-report.txt"
     );
     std::process::exit(1)
+}
+
+/// 跑一遍与主负载相同的按键流，返回 (按键分位数, 空格分位数)。
+fn run_load(engine: &mut PinyinEngine<'_>) -> (Summary, Summary) {
+    for sentence in SENTENCES {
+        type_sentence(engine, sentence);
+        engine.reset();
+    }
+    let mut keys = Vec::with_capacity(4096);
+    let mut commits = Vec::with_capacity(512);
+    for _ in 0..ROUNDS {
+        for sentence in SENTENCES {
+            for c in sentence.chars() {
+                keys.push(time_one(engine, Key::from_char(c)));
+            }
+            commits.push(time_one(engine, Key::Space));
+            engine.reset();
+        }
+    }
+    (summarize(&mut keys), summarize(&mut commits))
 }

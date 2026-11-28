@@ -180,3 +180,26 @@ appear_ms = 100
 [light.shadow]
 blur = 12.0
 dy = 4.0
+
+[input]
+# 每页候选数（1..=9）；不写则用 [dark.geometry].items_per_page。
+# page_size = 5
+default_mode = "chinese" # chinese / english（下次启动生效）
+punctuation = "fullwidth" # fullwidth / halfwidth
+
+[fuzzy]
+# n_ng 是前后鼻音总开关；关掉后 an_ang / en_eng / in_ing 才各自生效。
+n_ng = true
+an_ang = true
+en_eng = true
+in_ing = true
+l_n = false
+z_zh = true
+c_ch = true
+s_sh = true
+f_h = false
+penalty = 1.5
+
+[advanced]
+log_level = "info" # error / warn / info / debug
+perf_stats = false

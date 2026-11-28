@@ -478,15 +478,23 @@ pub enum Direction {
 }
 
 /// `theme.toml` 的顶层结构：两套主题各一段。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeFile {
     /// 界面语言与默认主题选择。
     pub ui: UiPrefs,
     /// 深色主题。
+    #[serde(default = "Theme::dark")]
     pub dark: Theme,
     /// 浅色主题。
+    #[serde(default = "Theme::light")]
     pub light: Theme,
+}
+
+impl Default for ThemeFile {
+    fn default() -> Self {
+        Self::builtin()
+    }
 }
 
 /// `[ui]` 段：选哪套主题。

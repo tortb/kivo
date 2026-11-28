@@ -236,6 +236,34 @@ impl<E: ImeEngine> ImState<E> {
         }
     }
 
+    /// 用新引擎替换当前实例（配置热重载：页容量、模糊音、默认模式、标点风格）。
+    ///
+    /// 旧组合串不能带进新引擎；如果此时正有 preedit 在应用侧显示，返回一条
+    /// 「清空 preedit + commit」的请求，调用方发出去即可。没有组合时返回空。
+    pub fn replace_engine(&mut self, engine: E) -> Vec<Request> {
+        self.engine = engine;
+        self.engine.reset();
+        self.held = Held::default();
+        self.candidates = CandidatePage::EMPTY;
+        self.committed.clear();
+        self.last_engine_time = 0;
+        let had_preedit = !self.last_preedit.is_empty();
+        self.last_preedit.clear();
+        if !had_preedit || !self.current.active {
+            return Vec::new();
+        }
+        vec![
+            Request::SetPreedit {
+                text: String::new(),
+                caret_begin: 0,
+                caret_end: 0,
+            },
+            Request::Commit {
+                serial: self.done_count,
+            },
+        ]
+    }
+
     /// 已收到的 `done` 条数，也就是下一次 `commit` 要带的 serial。
     #[must_use = "查询结果需要被使用"]
     pub fn done_count(&self) -> u32 {
@@ -1044,5 +1072,32 @@ mod tests {
                 pressed: true
             }]
         );
+    }
+
+    #[test]
+    fn replacing_the_engine_clears_the_composition_and_notifies_the_app_once() {
+        let mut s = new_state();
+        activate_and_settle(&mut s);
+        s.on_key(press('n', 1));
+        s.on_key(press('i', 2));
+        assert_eq!(s.preedit(), "ni");
+
+        let fresh = || FakeEngine {
+            buf: String::new(),
+            seen: Vec::new(),
+            pairs: Vec::new(),
+        };
+        let reqs = s.replace_engine(fresh());
+        assert_eq!(
+            preedit_of(&reqs).as_deref(),
+            Some(""),
+            "应用侧还显示着旧 preedit，必须发一条清空"
+        );
+        assert_eq!(serial_of(&reqs), Some(s.done_count()));
+        assert_eq!(s.preedit(), "", "状态机自己的 preedit 也要清");
+        assert!(s.candidates().visible().is_empty());
+
+        let again = s.replace_engine(fresh());
+        assert!(again.is_empty(), "已经没有组合时不该再发 commit");
     }
 }

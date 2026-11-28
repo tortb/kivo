@@ -66,7 +66,8 @@ ime-frontend-wayland::Redraw → ime-ui
 
 命令：`cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-结果：**fmt/clippy 全清；268 passed / 0 failed**（日志 `build/gate-2026-11-28.log`，RC=0）。
+结果：**fmt/clippy 全清；268 passed / 0 failed**（阶段 0 当轮，日志 `build/gate-2026-11-28.log`，RC=0）。
+阶段 2 之后总数 **286 passed / 0 failed**（新增模糊音逐条、半角标点、默认英文、引擎热替换、配置/GUI/用户词典测试）。
 
 | crate | 用例数 | 覆盖的关键点 |
 |---|---:|---|
@@ -108,16 +109,24 @@ cargo bench -p ime-core
 
 | 指标 | 实测（load ≈ 2.7） |
 |---|---|
-| 词库冷加载（mmap + 头校验） | **17 µs** |
-| 前缀集合构建（启动一次性） | **82.7 ms** |
-| 冷页首键 | **12.5 µs** |
-| 按键 P50 / P99 / P99.9 | **22.8 / 68.6 / 86.8 µs** |
-| 按键 max | 866.6 µs（单根调度毛刺，n=67,800） |
-| 空格上屏 P50 / P99 | **0.4 / 2.4 µs** |
-| 进程 RSS（映射词库后） | **36.5 MB** |
-| 吞吐 | 42,002 keys/s |
+| 词库冷加载（mmap + 头校验） | **17 µs**（load 5.96 复测 506 µs，调度噪声） |
+| 前缀集合构建（启动一次性） | **82.7 ms**（复测 83.4 ms） |
+| 冷页首键 | **12.5 µs**（复测 690 µs，load 5.96） |
+| 按键 P50 / P99 / P99.9 | **22.8 / 68.6 / 86.8 µs**（复测 22.7 / 70.2 / 182.0 µs） |
+| 按键 max | 866.6 µs（复测 4.26 ms，单根调度毛刺，n=67,800） |
+| 空格上屏 P50 / P99 | **0.4 / 2.4 µs**（复测 0.4 / 2.8 µs） |
+| 进程 RSS（映射词库后） | **36.5 MB**（复测 32.7 MB） |
+| 吞吐 | 42,002 keys/s（复测 40,904） |
 
-结论：核心 P99 为 5ms 红线的 **1.4%**；`EngineOutput` 稳态无堆分配（`no_alloc` 用例守着）。
+**模糊音默认开（前后鼻音 + 平翘舌）的代价**（阶段 2 新增）：
+
+| 指标 | 实测（load 5.96） |
+|---|---|
+| 按键 P50 / P99 / P99.9 | **26.7 / 95.2 / 234.5 µs** |
+| 相对关闭档 P99 | **×1.36** |
+| 空格上屏 P99 | 2.9 µs |
+
+结论：核心 P99（含产品默认模糊音）为 5ms 红线的 **1.9%**；`EngineOutput` 稳态无堆分配。
 
 ### 3.2 已入库的回归基线（历史，别混档）
 
@@ -156,8 +165,8 @@ cargo bench -p ime-core
 
 | # | 问题 | 证据 | 影响 |
 |---|---|---|---|
-| I1 | 模糊音没有接进产品前端 | `loop_.rs::Dicts::engine` 只 `attach_initials(true)`，没有 `attach_fuzzy` | 用户打开输入法拿不到 Spec 主打的 n/ng、平翘舌能力；GUI 也无处可开 |
-| I2 | 用户词典/学习完全缺失 | 全仓库无 user dict 代码 | Spec 阶段 2/5 的「用户词典管理、自动记录、导入导出」全部未兑现 |
+| I1 | ~~模糊音没有接进产品前端~~ **阶段 2 已修** | `[fuzzy]` 逐条开关 → `FuzzyTable::new_with_toggles` → 引擎热重建；真机日志验证 | 产品默认开前后鼻音 + 平翘舌；P99 从 70.2 → 95.2µs（×1.36） |
+| I2 | 用户词典/学习：文件管理已做，**排序学习未接** | `ime-settings` 词库页 + `user.dict.tsv`；引擎不读它 | Spec 阶段 5 的「越常选越靠前」仍未兑现 |
 | I3 | GNOME/KDE/X11 不支持 | `ime-frontend-ibus` 仅骨架；`docs/install.md` §1 | 「两个以上 Wayland 合成器」与目标环境矩阵的 GNOME/KDE 行拿不到 |
 | I4 | `surrounding_text` 存而不用 | `state.rs` 只保存 `Surrounding` | 无法做 `delete_surrounding_text`、选区替换、粘贴时组合的保护 |
 | I5 | 候选窗边缘翻转交给合成器 | popup 协议 | 屏幕底部/右边缘「不越界」只能标未验证 |
@@ -166,12 +175,12 @@ cargo bench -p ime-core
 
 | # | 问题 | 证据 | 影响 |
 |---|---|---|---|
-| E1 | 设置 GUI 未实现 | `ime-settings/src/main.rs` 只 `xdg-open` | Spec 阶段 2 整体未交付 |
-| E2 | 每页候选数改动要重启 | `loop_.rs` 引擎页容量启动时固定 | 与「改完热加载」冲突；GUI 必须能改这一项 |
-| E3 | 默认每页 8 条（Spec 默认 5，可配置） | `theme.toml` `items_per_page = 8` | 属可配置项，但默认值偏离 Spec |
-| E4 | 标点全/半角、默认中/英不可配 | 配置 schema 无对应字段 | 阶段 2 设置项缺失 |
+| E1 | ~~设置 GUI 未实现~~ **阶段 2 已修** | `ime-settings` egui 窗口，截图 `docs/preview/settings-{light,dark}.png` | 输入/模糊音/词库/外观/高级均可改 |
+| E2 | ~~每页候选数改动要重启~~ **阶段 2 已修** | 热重载时 `replace_engine` + 清空 preedit；真机日志「每页 5 条」 | 改完 1 秒内生效 |
+| E3 | 默认每页 8 条（Spec 默认 5，可配置） | `[input].page_size` 可设 1..=9，缺省仍 8 | 属有意保留的 UI 设计；GUI 可改 |
+| E4 | ~~标点全/半角、默认中/英不可配~~ **阶段 2 已修** | `[input].punctuation` / `default_mode` + 引擎测试 | 半角与默认英文均有单测 |
 | E5 | 中英切换只认 Shift | `Keys::warnings` 明说 | 「切换键可配置」只兑现了 Shift |
-| E6 | 无诊断包/日志级别配置 | 只有 `RUST_IME_TRACE` 与 eprintln | 阶段 4 的「一键导出诊断包（脱敏）」未做 |
+| E6 | 诊断包未做；日志级别/性能开关已接 | `[advanced]` + 全局级别；没有一键导出 | 阶段 4 的「脱敏诊断包」仍缺 |
 | E7 | 24h/30min 压测未跑 | 只有 300 轮洪峰与 10 秒 CPU 采样 | 内存增长无 24h 数据 |
 | E8 | 2× 下按键→可见无端到端分布 | §3.3 | 5ms 验收还缺一档直接证据 |
 

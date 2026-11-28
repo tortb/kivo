@@ -25,6 +25,7 @@ use calloop::{Error as LoopError, EventLoop, Interest, Mode, PostAction};
 use ime_config::{Action, Config, Loaded, SystemScheme, Watcher};
 use ime_core::dict::Dict;
 use ime_core::engine_impl::PinyinEngine;
+use ime_core::fuzzy::FuzzyTable;
 use ime_core::prefix::KeyPrefixes;
 use ime_core::{BareModifier, Key, Modifiers};
 use ime_ui::{Hit, Rect};
@@ -236,6 +237,10 @@ pub struct Frontend {
     theme: ime_ui::Theme,
     /// 配置（键位、每页条数、字体、动效、透明度）。
     config: Config,
+    /// 词库与前缀集合（`Copy`，重连/热重载时重新建引擎用）。
+    dicts: Dicts,
+    /// 当前配置展开出的模糊音表；`None` = 模糊音全关。
+    fuzzy_table: Option<&'static FuzzyTable>,
     /// 配置文件 mtime 轮询。
     watcher: Watcher,
     /// 系统配色偏好（portal，无 portal 时为未知）。
@@ -300,11 +305,15 @@ pub struct Frontend {
 impl Frontend {
     fn new(
         registry: WlRegistry,
-        engine: Engine,
+        dicts: Dicts,
+        fuzzy_table: Option<&'static FuzzyTable>,
         config: Config,
         scheme: SystemScheme,
         qh: &QueueHandle<Self>,
     ) -> Self {
+        let engine = dicts.engine(&config, config.start_english(), fuzzy_table);
+        ime_config::set_perf_stats(config.advanced.perf_stats || ime_config::perf_stats_from_env());
+        ime_config::set_log_level(config.advanced.log_level);
         let theme = config.resolve_theme(scheme.prefers_dark());
         let base_max_w = theme.geometry.max_w;
         let icons_dir = icons_dir();
@@ -328,6 +337,8 @@ impl Frontend {
             renderer,
             theme,
             config,
+            dicts,
+            fuzzy_table,
             watcher: Watcher::new(),
             last_system_dark: scheme.prefers_dark(),
             scheme,
@@ -458,7 +469,7 @@ impl Frontend {
         let input: KeyInput = keyboard.apply_key(raw, pressed, time);
         let input = self.remap_configured(input);
         let reqs = self.machine.on_key(input);
-        if std::env::var_os("RUST_IME_TRACE").is_some() {
+        if ime_config::perf_stats_enabled() {
             eprintln!(
                 "key {:?} pressed={} raw={} reqs={} preedit={:?}",
                 input.key,
@@ -509,7 +520,7 @@ impl Frontend {
             _ => None,
         };
         if hovered != self.hovered {
-            if std::env::var_os("RUST_IME_TRACE").is_some() {
+            if ime_config::perf_stats_enabled() {
                 eprintln!("hover {hovered:?}");
             }
             self.hovered = hovered;
@@ -533,7 +544,7 @@ impl Frontend {
             (self.pointer_pos.1 as f32) * self.scale,
         );
         let hit = layout.hit(px, py);
-        if std::env::var_os("RUST_IME_TRACE").is_some() {
+        if ime_config::perf_stats_enabled() {
             eprintln!("click {hit:?}");
         }
         self.pointer_leave();
@@ -555,7 +566,7 @@ impl Frontend {
     }
 
     fn pointer_wheel(&mut self, value: f64) {
-        if std::env::var_os("RUST_IME_TRACE").is_some() {
+        if ime_config::perf_stats_enabled() {
             eprintln!("wheel {value}");
         }
         if value == 0.0 {
@@ -631,7 +642,8 @@ impl Frontend {
         self.track_repeat();
     }
 
-    /// 配置/系统配色热重载。每秒最多一次 `stat`，不碰按键路径。
+    /// 配置热重载。引擎相关字段（页容量/模糊音/默认模式/标点）变了就重建引擎，
+    /// 并把仍在应用侧的 preedit 清掉；主题类字段只换渲染层。
     pub fn poll_config(&mut self) {
         if let Some(result) = self.watcher.poll() {
             match result {
@@ -664,29 +676,54 @@ impl Frontend {
     }
 
     fn apply_config(&mut self, loaded: Loaded) {
-        let old_page = self.config.page_size();
-        let old_punct = self.config.theme.ui.punctuation_commits_candidate;
-        let source = loaded.source.describe();
-        self.config = loaded.config;
-        if self.config.page_size() != old_page {
-            eprintln!("配置: items_per_page 改了；引擎页容量在启动时固定，重启 ime-frontend-wayland 后生效");
-        }
-        if self.config.theme.ui.punctuation_commits_candidate != old_punct {
+        let old = core::mem::replace(&mut self.config, loaded.config);
+        ime_config::set_perf_stats(
+            self.config.advanced.perf_stats || ime_config::perf_stats_from_env(),
+        );
+        ime_config::set_log_level(self.config.advanced.log_level);
+        let engine_changed = old.engine_settings_differ(&self.config);
+        if engine_changed {
+            // 默认模式是"启动默认"：热重载时保持用户当前的中/英状态，不把他踢回中文。
+            let start_english = self.machine.mode() == ime_core::InputMode::English;
+            let fuzzy = make_fuzzy_table(&self.config);
+            self.fuzzy_table = fuzzy;
+            let engine = self.dicts.engine(&self.config, start_english, fuzzy);
+            let reqs = self.machine.replace_engine(engine);
+            self.send(&reqs);
+            self.dirty = true;
             eprintln!(
-                "配置: ui.punctuation_commits_candidate 改了；引擎在启动时装配，重启 ime-frontend-wayland 后生效"
+                "配置: 引擎已按新设置重建（每页 {} 条、模糊音{}、标点{}、默认{}）",
+                self.config.page_size(),
+                if self.config.fuzzy.any_enabled() {
+                    "开"
+                } else {
+                    "关"
+                },
+                if self.config.halfwidth_punctuation() {
+                    "半角"
+                } else {
+                    "全角"
+                },
+                if self.config.start_english() {
+                    "英文"
+                } else {
+                    "中文"
+                }
             );
         }
         for warning in &loaded.warnings {
             eprintln!("配置: {warning}");
         }
-        eprintln!("配置已重载: {source}");
+        if ime_config::log_enabled(ime_config::LogLevel::Info) {
+            eprintln!("配置已重载: {}", loaded.source.describe());
+        }
         self.refresh_theme();
     }
 
     fn refresh_theme(&mut self) {
         let theme = self.config.resolve_theme(self.last_system_dark);
         if theme != self.theme {
-            if std::env::var_os("RUST_IME_TRACE").is_some() {
+            if ime_config::perf_stats_enabled() {
                 eprintln!("主题切换: {} → {}", self.theme.name, theme.name);
             }
             self.base_max_w = theme.geometry.max_w;
@@ -743,7 +780,7 @@ impl Frontend {
         if changed {
             self.last_frame = None;
             self.dirty = true;
-            if std::env::var_os("RUST_IME_TRACE").is_some() {
+            if ime_config::perf_stats_enabled() {
                 eprintln!(
                     "输出几何: {}×{} @{}× → scale {:.3}, max_w {:.0}",
                     info.width, info.height, info.scale, self.scale, self.theme.geometry.max_w
@@ -928,7 +965,7 @@ impl Dispatch<ZwpInputMethodV2, ()> for Frontend {
                 }
             }
             E::Deactivate => {
-                if std::env::var_os("RUST_IME_TRACE").is_some() {
+                if ime_config::perf_stats_enabled() {
                     eprintln!("compositor deactivate");
                 }
                 state.feed(CompositorEvent::Deactivate);
@@ -1023,7 +1060,7 @@ impl Dispatch<ZwpInputPopupSurfaceV2, ()> for Frontend {
                 let rect = (x, y, width, height);
                 if state.popup_rect != rect {
                     state.popup_rect = rect;
-                    if std::env::var_os("RUST_IME_TRACE").is_some() {
+                    if ime_config::perf_stats_enabled() {
                         eprintln!("popup_rect: {x} {y} {width} {height}");
                     }
                 }
@@ -1115,7 +1152,7 @@ impl Dispatch<WlSurface, ()> for Frontend {
         match event {
             wayland_client::protocol::wl_surface::Event::Enter { output, .. } => {
                 state.surface_output = Some(output);
-                if std::env::var_os("RUST_IME_TRACE").is_some() {
+                if ime_config::perf_stats_enabled() {
                     eprintln!("候选窗进入输出");
                 }
                 state.apply_output_geometry();
@@ -1124,7 +1161,7 @@ impl Dispatch<WlSurface, ()> for Frontend {
                 if state.surface_output.as_ref() == Some(&output) =>
             {
                 state.surface_output = None;
-                if std::env::var_os("RUST_IME_TRACE").is_some() {
+                if ime_config::perf_stats_enabled() {
                     eprintln!("候选窗离开输出");
                 }
                 state.apply_output_geometry();
@@ -1150,12 +1187,12 @@ impl Dispatch<WlSeat, ()> for Frontend {
             if caps.contains(wl_seat::Capability::Pointer) {
                 if state.pointer.is_none() {
                     state.pointer = Some(seat.get_pointer(qh, ()));
-                    if std::env::var_os("RUST_IME_TRACE").is_some() {
+                    if ime_config::perf_stats_enabled() {
                         eprintln!("指针能力: 有");
                     }
                 }
             } else {
-                if state.pointer.take().is_some() && std::env::var_os("RUST_IME_TRACE").is_some() {
+                if state.pointer.take().is_some() && ime_config::perf_stats_enabled() {
                     eprintln!("指针能力: 无");
                 }
                 state.pointer = None;
@@ -1435,7 +1472,7 @@ impl Frontend {
         }
         self.last_frame_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.note_frame_cost();
-        if std::env::var_os("RUST_IME_TRACE").is_some() {
+        if ime_config::perf_stats_enabled() {
             eprintln!(
                 "frame {}×{} {}µs damage={}x{} opacity={:.2}",
                 w, h, self.last_frame_us, damage.w, damage.h, opacity
@@ -1512,7 +1549,7 @@ impl Frontend {
     }
 
     fn unmap_popup(&mut self, surface: &WlSurface) {
-        if std::env::var_os("RUST_IME_TRACE").is_some() {
+        if ime_config::perf_stats_enabled() {
             eprintln!("popup unmap");
         }
         surface.attach(None, 0, 0);
@@ -1605,6 +1642,7 @@ impl Dispatch<WlBuffer, u32> for Frontend {
 /// `EventLoop<'static, Data>` 要求状态是 `'static`，所以这里 `Box::leak` 一份映射。
 /// 重连**不能**再走一遍 `open`：那会每重连一次就多漏一份 38 MB 量级的 mmap，
 /// 所以 `Dicts` 由 `main` 拿着，`run` 每次拿 `&Dicts` 现建引擎。
+#[derive(Clone, Copy)]
 pub struct Dicts {
     dict: &'static Dict,
     prefixes: &'static KeyPrefixes,
@@ -1622,19 +1660,44 @@ impl Dicts {
         })
     }
 
-    /// 每次连接新建一个引擎：断线重连之后不该带着上一轮没打完的组合串。
+    /// 每次连接（或配置改变）新建一个引擎：断线重连之后不该带着上一轮没打完的组合串。
+    ///
+    /// `start_english` 由调用方给：启动时取配置，热重载时取**当前模式**，
+    /// 避免改个模糊音开关就把正在用英文的人踢回中文。
     #[must_use = "查询结果需要被使用"]
-    pub fn engine(&self, page_size: usize, punctuation_commits_candidate: bool) -> Engine {
+    pub fn engine(
+        &self,
+        config: &Config,
+        start_english: bool,
+        fuzzy: Option<&'static FuzzyTable>,
+    ) -> Engine {
         let cfg = ime_core::engine_impl::EngineConfig {
-            page_size,
-            punctuation_commits_candidate,
+            page_size: config.page_size(),
+            punctuation_commits_candidate: config.theme.ui.punctuation_commits_candidate,
+            start_english,
+            halfwidth_punctuation: config.halfwidth_punctuation(),
             ..ime_core::engine_impl::EngineConfig::default()
         };
         let mut engine = PinyinEngine::with_config(self.dict, self.prefixes, cfg);
         // 产品默认档（决策 D24）：简拼开着，与 `ime-cli` 那行一致。
         engine.attach_initials(true);
+        engine.attach_fuzzy(fuzzy);
         engine
     }
+}
+
+/// 按配置展开一张模糊音表。
+///
+/// 表面向 `'static` 引擎借用，而配置热重载时旧表仍可能被上一轮引擎引用（旧引擎在
+/// `replace_engine` 里被立刻 drop，但类型层面没有更短的生存期可用）。这里 `leak`
+/// 一张只读小表（约 10 KB）并在配置变化时重建：设置改动是低频人工动作，
+/// 比把 `FuzzyTable` 改成 `Arc` 再改核心的生命周期简单得多。全关时不建表。
+fn make_fuzzy_table(config: &Config) -> Option<&'static FuzzyTable> {
+    if !config.fuzzy.any_enabled() {
+        return None;
+    }
+    let table = FuzzyTable::new_with_toggles(&config.fuzzy_config(), config.fuzzy_toggles());
+    Some(Box::leak(Box::new(table)))
 }
 
 /// 这条错误值不值得重连。
@@ -1748,16 +1811,8 @@ pub fn run(dicts: &Dicts, config: Config, scheme: SystemScheme) -> Result<(), St
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
     // 主题决定一页显示几条（引擎与界面必须是同一个数，否则数字选词会错位）。
-    let mut data = Frontend::new(
-        registry,
-        dicts.engine(
-            config.page_size(),
-            config.theme.ui.punctuation_commits_candidate,
-        ),
-        config,
-        scheme,
-        &qh,
-    );
+    let fuzzy = make_fuzzy_table(&config);
+    let mut data = Frontend::new(registry, *dicts, fuzzy, config, scheme, &qh);
 
     // 1) 收一轮 global，然后**先判定能不能接管**，再碰键盘。
     queue.roundtrip(&mut data).map_err(dispatch_err)?;

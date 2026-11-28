@@ -247,17 +247,133 @@ impl Variants {
     }
 }
 
+/// 逐条开关。四组规则内部再细分到具体混淆对，供设置界面逐项勾选。
+///
+/// `n_ng` 是前后鼻音的**总开关**：它开着时 an/ang、en/eng、in/ing 三项不再起细分作用
+/// （等价于旧的四组表里的 `nasal`）。关掉它之后，下面三项才会各自生效 —— 这样既保留
+/// 「一键关掉前后鼻音」的习惯，也能只留某一对。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FuzzyToggles {
+    /// 全部 -n ↔ -ng（总开关）。
+    pub n_ng: bool,
+    /// an ↔ ang（含 ian/uan 这类带 an 的音节）。
+    pub an_ang: bool,
+    /// en ↔ eng。
+    pub en_eng: bool,
+    /// in ↔ ing。
+    pub in_ing: bool,
+    /// l ↔ n（边鼻音；连同 r ↔ l）。
+    pub l_n: bool,
+    /// z ↔ zh。
+    pub z_zh: bool,
+    /// c ↔ ch。
+    pub c_ch: bool,
+    /// s ↔ sh。
+    pub s_sh: bool,
+    /// f ↔ h（唇齿音，Spec 的「等」）。
+    pub f_h: bool,
+}
+
+impl Default for FuzzyToggles {
+    fn default() -> Self {
+        Self {
+            n_ng: true,
+            an_ang: true,
+            en_eng: true,
+            in_ing: true,
+            l_n: false,
+            z_zh: true,
+            c_ch: true,
+            s_sh: true,
+            f_h: false,
+        }
+    }
+}
+
+impl FuzzyToggles {
+    /// 全部允许：`FuzzyTable::new` 用它保持旧行为（只看 `FuzzyConfig` 的组开关）。
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            n_ng: true,
+            an_ang: true,
+            en_eng: true,
+            in_ing: true,
+            l_n: true,
+            z_zh: true,
+            c_ch: true,
+            s_sh: true,
+            f_h: true,
+        }
+    }
+
+    /// 这个音节变体是否被逐条开关放行。
+    ///
+    /// 归类只看**原音节文本**（拼音串），不看病变的 id —— 规则表本身也是按文本后缀/前缀
+    /// 生成的，两边用同一套判据，不会出现「表里生成了、开关按另一套分类」的错位。
+    fn allows(&self, group: FuzzyGroup, original: &str, alternative: &str) -> bool {
+        match group {
+            FuzzyGroup::Nasal => {
+                if self.n_ng {
+                    return true;
+                }
+                // 归到具体韵母对；认不出的（如 ong→on 这类本来就会被音节表挡掉）不放行。
+                if ends_with(original, "ang") || ends_with(original, "an") {
+                    self.an_ang
+                } else if ends_with(original, "eng") || ends_with(original, "en") {
+                    self.en_eng
+                } else if ends_with(original, "ing") || ends_with(original, "in") {
+                    self.in_ing
+                } else {
+                    false
+                }
+            }
+            FuzzyGroup::Retroflex => {
+                let _ = alternative;
+                if starts_with(original, "zh") || starts_with(original, "z") {
+                    self.z_zh
+                } else if starts_with(original, "ch") || starts_with(original, "c") {
+                    self.c_ch
+                } else if starts_with(original, "sh") || starts_with(original, "s") {
+                    self.s_sh
+                } else {
+                    false
+                }
+            }
+            FuzzyGroup::Lateral => self.l_n,
+            FuzzyGroup::Labiodental => self.f_h,
+        }
+    }
+}
+
+fn ends_with(text: &str, suffix: &str) -> bool {
+    text.as_bytes().ends_with(suffix.as_bytes())
+}
+
+fn starts_with(text: &str, prefix: &str) -> bool {
+    text.as_bytes().starts_with(prefix.as_bytes())
+}
+
 /// 预展开好的表，下标即 `SylId`。构造一次，按键路径只读。
 #[derive(Clone, Debug)]
 pub struct FuzzyTable {
     rows: Vec<Variants>,
     config: FuzzyConfig,
+    toggles: FuzzyToggles,
 }
 
 impl FuzzyTable {
     /// 按配置把全部音节展开一遍。**只在引擎构造期调用**，允许分配。
+    ///
+    /// 等价于所有逐条开关都打开：旧调用方的行为不变。
     #[must_use = "返回的是要交给格子的表"]
     pub fn new(config: &FuzzyConfig) -> Self {
+        Self::new_with_toggles(config, FuzzyToggles::all())
+    }
+
+    /// 同上，再按逐条开关过滤。设置界面改的是这一层。
+    #[must_use = "返回的是要交给格子的表"]
+    pub fn new_with_toggles(config: &FuzzyConfig, toggles: FuzzyToggles) -> Self {
         let rows = (0..syllable::COUNT as SylId)
             .map(|id| {
                 let mut var = Variants::identity(id);
@@ -270,6 +386,9 @@ impl FuzzyTable {
                         continue;
                     }
                     for alt in group.alternatives(text) {
+                        if !toggles.allows(group, text, &alt) {
+                            continue;
+                        }
                         if let Some(alt_id) = syllable::id_of(&alt) {
                             if alt_id != id {
                                 var.push(alt_id, rule.penalty);
@@ -283,6 +402,7 @@ impl FuzzyTable {
         Self {
             rows,
             config: *config,
+            toggles,
         }
     }
 
@@ -298,6 +418,12 @@ impl FuzzyTable {
     #[must_use = "调用方要的是这份配置"]
     pub fn config(&self) -> FuzzyConfig {
         self.config
+    }
+
+    /// 建表时用的逐条开关。
+    #[must_use = "调用方要的是这份开关"]
+    pub fn toggles(&self) -> FuzzyToggles {
+        self.toggles
     }
 
     /// 至少产生过一条变体的音节数。可观测性数字：
@@ -450,5 +576,73 @@ mod tests {
             table.expanded_syllables() > 0,
             "一条都没展开说明规则没命中任何音节，配置等于白给"
         );
+    }
+
+    #[test]
+    fn all_toggles_reproduce_the_old_table() {
+        let old = FuzzyTable::new(&FuzzyConfig::all_on());
+        let new = FuzzyTable::new_with_toggles(&FuzzyConfig::all_on(), FuzzyToggles::all());
+        assert_eq!(old.toggles(), new.toggles());
+        for raw in 0..syllable::COUNT as SylId {
+            assert_eq!(alt_ids(old.variants(raw)), alt_ids(new.variants(raw)));
+        }
+    }
+
+    #[test]
+    fn nasal_master_off_leaves_only_the_selected_final_pair() {
+        let toggles = FuzzyToggles {
+            n_ng: false,
+            an_ang: true,
+            en_eng: false,
+            in_ing: false,
+            ..FuzzyToggles::default()
+        };
+        let table = FuzzyTable::new_with_toggles(&FuzzyConfig::default(), toggles);
+        assert!(alt_ids(table.variants(id("an"))).contains(&id("ang")));
+        assert!(!alt_ids(table.variants(id("en"))).contains(&id("eng")));
+        assert!(!alt_ids(table.variants(id("yin"))).contains(&id("ying")));
+    }
+
+    #[test]
+    fn retroflex_letters_are_switchable_one_by_one() {
+        let toggles = FuzzyToggles {
+            z_zh: true,
+            c_ch: false,
+            s_sh: false,
+            ..FuzzyToggles::default()
+        };
+        let table = FuzzyTable::new_with_toggles(&FuzzyConfig::default(), toggles);
+        assert!(alt_ids(table.variants(id("zhong"))).contains(&id("zong")));
+        assert!(!alt_ids(table.variants(id("chi"))).contains(&id("ci")));
+        assert!(!alt_ids(table.variants(id("shi"))).contains(&id("si")));
+    }
+
+    #[test]
+    fn lateral_and_labiodental_follow_their_own_switches() {
+        let toggles = FuzzyToggles {
+            l_n: false,
+            f_h: true,
+            ..FuzzyToggles::default()
+        };
+        let table = FuzzyTable::new_with_toggles(&FuzzyConfig::all_on(), toggles);
+        assert!(!alt_ids(table.variants(id("lu"))).contains(&id("nu")));
+        assert!(alt_ids(table.variants(id("fu"))).contains(&id("hu")));
+    }
+
+    #[test]
+    fn every_toggle_off_expands_nothing_even_when_groups_are_on() {
+        let toggles = FuzzyToggles {
+            n_ng: false,
+            an_ang: false,
+            en_eng: false,
+            in_ing: false,
+            l_n: false,
+            z_zh: false,
+            c_ch: false,
+            s_sh: false,
+            f_h: false,
+        };
+        let table = FuzzyTable::new_with_toggles(&FuzzyConfig::all_on(), toggles);
+        assert_eq!(table.expanded_syllables(), 0);
     }
 }

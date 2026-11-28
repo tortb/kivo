@@ -73,6 +73,10 @@ pub struct EngineConfig {
     pub score: Score,
     /// 组合中按标点时，先把当前高亮候选上屏再跟标点（Spec §3.1）。
     pub punctuation_commits_candidate: bool,
+    /// 启动时直接进入英文模式（配置 `[input].default_mode = "english"`）。
+    pub start_english: bool,
+    /// 标点按半角原样上屏（默认全角转换；引号配对只在全角下做）。
+    pub halfwidth_punctuation: bool,
 }
 
 impl Default for EngineConfig {
@@ -82,6 +86,8 @@ impl Default for EngineConfig {
             search: SearchParams::default(),
             score: Score::default(),
             punctuation_commits_candidate: true,
+            start_english: false,
+            halfwidth_punctuation: false,
         }
     }
 }
@@ -250,7 +256,7 @@ impl<'a> PinyinEngine<'a> {
             pool: Pool::default(),
             page: 0,
             selected: 0,
-            chinese_mode: true,
+            chinese_mode: !cfg.start_english,
             shift_alone: false,
             double_open: true,
             single_open: true,
@@ -443,6 +449,9 @@ impl PinyinEngine<'_> {
     /// `'` 在组合中是分隔符；没在组合时它是引号（走配对）。
     fn on_apostrophe(&mut self) -> EngineOutput {
         if self.input.is_empty() {
+            if self.cfg.halfwidth_punctuation {
+                return self.commit_char('\'');
+            }
             let quote = self.take_single_quote();
             return self.commit_char(quote);
         }
@@ -585,20 +594,25 @@ impl PinyinEngine<'_> {
 
     /// 标点：转全角，引号配对。未映射的符号交还应用 —— 宁可漏转换，也不能吞键。
     fn on_punctuation(&mut self, s: char) -> EngineOutput {
-        let full = match s {
-            ',' => '，',
-            '.' => '。',
-            '?' => '？',
-            '!' => '！',
-            ';' => '；',
-            ':' => '：',
-            '(' => '（',
-            ')' => '）',
-            '<' => '《',
-            '>' => '》',
-            '"' => self.take_double_quote(),
-            '\'' => self.take_single_quote(),
-            _ => return EngineOutput::passthrough(),
+        // 半角模式：字符原样，但「先上屏候选再跟标点」的语义不变。
+        let full = if self.cfg.halfwidth_punctuation {
+            s
+        } else {
+            match s {
+                ',' => '，',
+                '.' => '。',
+                '?' => '？',
+                '!' => '！',
+                ';' => '；',
+                ':' => '：',
+                '(' => '（',
+                ')' => '）',
+                '<' => '《',
+                '>' => '》',
+                '"' => self.take_double_quote(),
+                '\'' => self.take_single_quote(),
+                _ => return EngineOutput::passthrough(),
+            }
         };
         if self.cfg.punctuation_commits_candidate && !self.input.is_empty() {
             return self.commit_candidate_then(full);

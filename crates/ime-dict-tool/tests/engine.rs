@@ -761,3 +761,64 @@ fn a_configured_page_size_is_clamped_into_range() {
     );
     let _ = std::fs::remove_file(&fx.path);
 }
+
+#[test]
+fn english_start_mode_passes_letters_until_shift_is_clicked() {
+    let fx = fix();
+    let mut e = PinyinEngine::with_config(
+        &fx.dict,
+        &fx.prefixes,
+        EngineConfig {
+            start_english: true,
+            ..EngineConfig::default()
+        },
+    );
+    assert_eq!(e.mode(), ime_core::InputMode::English);
+    let out = type_char(&mut e, 'n', 1);
+    assert!(!out.consumed, "英文模式下字母必须原样交给应用");
+    assert!(out.preedit.text.is_empty());
+
+    e.process_key(press(
+        Key::BareModifier(BareModifier::Shift),
+        Modifiers::SHIFT,
+        2,
+    ));
+    let out = e.process_key(KeyEvent::release(
+        Key::BareModifier(BareModifier::Shift),
+        Modifiers::NONE,
+        3,
+    ));
+    assert!(out.consumed);
+    assert_eq!(
+        e.mode(),
+        ime_core::InputMode::Chinese,
+        "单击 Shift 应切回中文"
+    );
+    let out = type_char(&mut e, 'n', 4);
+    assert!(out.consumed, "切回中文后字母应进入组合");
+    let _ = std::fs::remove_file(&fx.path);
+}
+
+#[test]
+fn halfwidth_punctuation_keeps_ascii_but_still_commits_the_candidate() {
+    let fx = fix();
+    let mut e = PinyinEngine::with_config(
+        &fx.dict,
+        &fx.prefixes,
+        EngineConfig {
+            halfwidth_punctuation: true,
+            ..EngineConfig::default()
+        },
+    );
+    let out = type_char(&mut e, ',', 1);
+    assert_eq!(out.commit.as_deref(), Some(","), "半角模式不转全角");
+    type_all(&mut e, "ni");
+    let out = type_char(&mut e, '?', 3);
+    assert_eq!(
+        out.commit.as_deref(),
+        Some("你?"),
+        "先上屏候选，标点保持半角"
+    );
+    assert!(out.preedit.text.is_empty());
+    let _ = std::fs::remove_file(&fx.path);
+}

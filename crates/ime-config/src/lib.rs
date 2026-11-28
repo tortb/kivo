@@ -11,16 +11,257 @@
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use ime_core::fuzzy::{FuzzyConfig, FuzzyToggles, GroupRule, DEFAULT_PENALTY};
 use ime_core::{Arrow, BareModifier, Key};
 use ime_ui::theme::{Direction, Theme, ThemeFile};
 use serde::{Deserialize, Serialize};
 
+/// 进程级的「记录逐帧耗时」开关。
+///
+/// 配置里的 `[advanced].perf_stats` 与旧的 `RUST_IME_TRACE=1` 都落到这里；
+/// 前端各处只查这一个原子，避免每次打日志都读配置字符串。
+static PERF_STATS: AtomicBool = AtomicBool::new(false);
+
+/// 设置性能统计开关（启动与热重载时调用）。
+pub fn set_perf_stats(on: bool) {
+    PERF_STATS.store(on, Ordering::Relaxed);
+}
+
+/// 是否记录逐帧耗时等性能日志。
+#[must_use]
+pub fn perf_stats_enabled() -> bool {
+    PERF_STATS.load(Ordering::Relaxed)
+}
+
+/// 环境变量是否强制打开性能日志（保留给排障）。
+#[must_use]
+pub fn perf_stats_from_env() -> bool {
+    std::env::var_os("RUST_IME_TRACE").is_some()
+}
+
 /// 配置文件的当前版本号。
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
+
+/// `[input].default_mode`：启动时的输入模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultMode {
+    /// 中文（拼音组合）。
+    #[default]
+    Chinese,
+    /// 英文（按键直通）。
+    English,
+}
+
+impl DefaultMode {
+    /// 是否以英文启动。
+    #[must_use]
+    pub fn is_english(self) -> bool {
+        matches!(self, Self::English)
+    }
+}
+
+/// `[input].punctuation`：中文模式下的标点风格。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PunctuationStyle {
+    /// 全角（中文逗号句号，引号配对）。
+    #[default]
+    Fullwidth,
+    /// 半角（ASCII 原样）。
+    Halfwidth,
+}
+
+impl PunctuationStyle {
+    /// 是否半角。
+    #[must_use]
+    pub fn is_halfwidth(self) -> bool {
+        matches!(self, Self::Halfwidth)
+    }
+}
+
+/// `[input]` 段：按键语义之外的输入偏好。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputSettings {
+    /// 每页候选数（1..=9）。`None` = 用主题几何里的值（默认 8）。
+    pub page_size: Option<u8>,
+    /// 启动时的输入模式。
+    pub default_mode: DefaultMode,
+    /// 中文标点风格。
+    pub punctuation: PunctuationStyle,
+}
+
+impl Default for InputSettings {
+    fn default() -> Self {
+        Self {
+            page_size: None,
+            default_mode: DefaultMode::Chinese,
+            punctuation: PunctuationStyle::Fullwidth,
+        }
+    }
+}
+
+/// `[fuzzy]` 段：逐条模糊音开关。
+///
+/// `n_ng` 是前后鼻音总开关；关掉它之后 an/ang、en/eng、in/ing 才各自生效。
+/// z/zh、c/ch、s/sh 与 l/n、f/h 各自独立。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FuzzySettings {
+    /// 全部 -n ↔ -ng（总开关）。
+    pub n_ng: bool,
+    /// an ↔ ang。
+    pub an_ang: bool,
+    /// en ↔ eng。
+    pub en_eng: bool,
+    /// in ↔ ing。
+    pub in_ing: bool,
+    /// l ↔ n（边鼻音）。
+    pub l_n: bool,
+    /// z ↔ zh。
+    pub z_zh: bool,
+    /// c ↔ ch。
+    pub c_ch: bool,
+    /// s ↔ sh。
+    pub s_sh: bool,
+    /// f ↔ h（唇齿音）。
+    pub f_h: bool,
+    /// 模糊候选的惩罚分（自然对数域）；越大越靠后。
+    pub penalty: f32,
+}
+
+impl Default for FuzzySettings {
+    fn default() -> Self {
+        Self {
+            n_ng: true,
+            an_ang: true,
+            en_eng: true,
+            in_ing: true,
+            l_n: false,
+            z_zh: true,
+            c_ch: true,
+            s_sh: true,
+            f_h: false,
+            penalty: DEFAULT_PENALTY,
+        }
+    }
+}
+
+impl FuzzySettings {
+    /// 是否至少开了一组；全关时前端根本不建 `FuzzyTable`。
+    #[must_use]
+    pub fn any_enabled(&self) -> bool {
+        self.n_ng
+            || self.an_ang
+            || self.en_eng
+            || self.in_ing
+            || self.l_n
+            || self.z_zh
+            || self.c_ch
+            || self.s_sh
+            || self.f_h
+    }
+
+    /// 交给核心的逐条开关。
+    #[must_use]
+    pub fn toggles(&self) -> FuzzyToggles {
+        FuzzyToggles {
+            n_ng: self.n_ng,
+            an_ang: self.an_ang,
+            en_eng: self.en_eng,
+            in_ing: self.in_ing,
+            l_n: self.l_n,
+            z_zh: self.z_zh,
+            c_ch: self.c_ch,
+            s_sh: self.s_sh,
+            f_h: self.f_h,
+        }
+    }
+
+    /// 交给核心的组级配置：组里只要有一项勾着就展开该组，具体变体再由 [`Self::toggles`] 过滤。
+    #[must_use]
+    pub fn to_config(&self) -> FuzzyConfig {
+        let penalty = self.penalty.max(0.0);
+        let rule = |enabled: bool| GroupRule {
+            enabled,
+            penalty: if enabled { penalty } else { 0.0 },
+        };
+        FuzzyConfig {
+            nasal: rule(self.n_ng || self.an_ang || self.en_eng || self.in_ing),
+            retroflex: rule(self.z_zh || self.c_ch || self.s_sh),
+            lateral: rule(self.l_n),
+            labiodental: rule(self.f_h),
+        }
+    }
+}
+
+/// 进程级日志级别。默认 Info（保留现有的一次性启动/重载日志）。
+static LOG_LEVEL: AtomicU8 = AtomicU8::new(2);
+
+/// 设置日志级别（启动与热重载时调用）。
+pub fn set_log_level(level: LogLevel) {
+    let byte = match level {
+        LogLevel::Error => 0,
+        LogLevel::Warn => 1,
+        LogLevel::Info => 2,
+        LogLevel::Debug => 3,
+    };
+    LOG_LEVEL.store(byte, Ordering::Relaxed);
+}
+
+/// 该级别的日志要不要打。`Error` 永远打（错误不能因为配置被静音）。
+#[must_use]
+pub fn log_enabled(level: LogLevel) -> bool {
+    if matches!(level, LogLevel::Error) {
+        return true;
+    }
+    let want = match level {
+        LogLevel::Error => 0,
+        LogLevel::Warn => 1,
+        LogLevel::Info => 2,
+        LogLevel::Debug => 3,
+    };
+    want <= LOG_LEVEL.load(Ordering::Relaxed)
+}
+
+/// 日志级别（前端只用来决定信息类日志打不打）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    /// 只打错误。
+    Error,
+    /// 错误 + 警告。
+    Warn,
+    /// 再加配置重载、模式切换等一次性信息。
+    #[default]
+    Info,
+    /// 再加逐帧耗时等调试信息。
+    Debug,
+}
+
+/// `[advanced]` 段。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedSettings {
+    /// 日志级别。
+    pub log_level: LogLevel,
+    /// 是否记录逐帧耗时（等价于旧的 `RUST_IME_TRACE=1`）。
+    pub perf_stats: bool,
+}
+
+impl Default for AdvancedSettings {
+    fn default() -> Self {
+        Self {
+            log_level: LogLevel::Info,
+            perf_stats: false,
+        }
+    }
+}
 
 /// 安装后的系统级默认配置。
 pub const SYSTEM_CONFIG: &str = "/usr/share/rustime/theme.toml";
@@ -223,7 +464,7 @@ impl Keys {
     }
 }
 
-/// `theme.toml` 的完整内容：主题两套 + 键位 + 版本。
+/// `theme.toml` 的完整内容：主题两套 + 键位 + 输入/模糊音/高级 + 版本。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -231,6 +472,12 @@ pub struct Config {
     pub version: u32,
     /// 键位。
     pub keys: Keys,
+    /// 输入偏好（页容量、默认模式、标点风格）。
+    pub input: InputSettings,
+    /// 模糊音逐条开关。
+    pub fuzzy: FuzzySettings,
+    /// 日志与性能统计。
+    pub advanced: AdvancedSettings,
     /// 主题与 UI 偏好（`ui` / `dark` / `light` 三段）。
     #[serde(flatten)]
     pub theme: ThemeFile,
@@ -241,6 +488,9 @@ impl Default for Config {
         Self {
             version: CONFIG_VERSION,
             keys: Keys::default(),
+            input: InputSettings::default(),
+            fuzzy: FuzzySettings::default(),
+            advanced: AdvancedSettings::default(),
             theme: ThemeFile::builtin(),
         }
     }
@@ -280,10 +530,50 @@ impl Config {
         theme.with_window_opacity(self.theme.ui.opacity)
     }
 
-    /// 引擎与界面共用的每页候选数（取深色主题的值，非法值夹到 1..=9）。
+    /// 引擎与界面共用的每页候选数（`[input].page_size` 优先，落回深色主题的几何值）。
+    ///
+    /// 夹到 1..=9：数字键 1..9 直接选词，页容量大于 9 时多出来的项没有按键能直达。
     #[must_use]
     pub fn page_size(&self) -> usize {
-        self.theme.dark.geometry.page_size()
+        self.input
+            .page_size
+            .map_or_else(|| self.theme.dark.geometry.page_size(), usize::from)
+            .clamp(1, 9)
+    }
+
+    /// 启动时是否英文模式。
+    #[must_use]
+    pub fn start_english(&self) -> bool {
+        self.input.default_mode.is_english()
+    }
+
+    /// 中文标点是否保持半角。
+    #[must_use]
+    pub fn halfwidth_punctuation(&self) -> bool {
+        self.input.punctuation.is_halfwidth()
+    }
+
+    /// 逐条模糊音开关。
+    #[must_use]
+    pub fn fuzzy_toggles(&self) -> FuzzyToggles {
+        self.fuzzy.toggles()
+    }
+
+    /// 核心侧模糊音组配置。
+    #[must_use]
+    pub fn fuzzy_config(&self) -> FuzzyConfig {
+        self.fuzzy.to_config()
+    }
+
+    /// 引擎装配相关的字段是否变了（热重载时决定要不要重建引擎）。
+    #[must_use]
+    pub fn engine_settings_differ(&self, other: &Self) -> bool {
+        self.page_size() != other.page_size()
+            || self.start_english() != other.start_english()
+            || self.halfwidth_punctuation() != other.halfwidth_punctuation()
+            || self.theme.ui.punctuation_commits_candidate
+                != other.theme.ui.punctuation_commits_candidate
+            || self.fuzzy != other.fuzzy
     }
 
     /// 像素密度无关的候选窗最大宽度上限：屏幕逻辑宽度 × 0.8（由前端填入）。
@@ -316,7 +606,20 @@ impl Config {
                     .to_string(),
             );
         }
-        if self.theme.dark.geometry.items_per_page != self.theme.light.geometry.items_per_page {
+        if let Some(n) = self.input.page_size {
+            if !(1..=9).contains(&n) {
+                out.push(format!("input.page_size = {n} 超出 1..=9，已夹到边界"));
+            }
+        }
+        if !(0.0..=10.0).contains(&self.fuzzy.penalty) {
+            out.push(format!(
+                "fuzzy.penalty = {} 超出 0..=10，已按 0 处理",
+                self.fuzzy.penalty
+            ));
+        }
+        if self.input.page_size.is_none()
+            && self.theme.dark.geometry.items_per_page != self.theme.light.geometry.items_per_page
+        {
             out.push(
                 "dark/light 的 items_per_page 不一致：引擎只认深色那份，浅色主题已同步".to_string(),
             );
@@ -615,7 +918,88 @@ mod tests {
         assert_eq!(back, config);
         assert!(text.contains("[dark]"), "两套主题都要写出来");
         assert!(text.contains("[keys]"));
+        assert!(text.contains("[input]"));
+        assert!(text.contains("[fuzzy]"));
+        assert!(text.contains("[advanced]"));
         assert!(text.contains("items_per_page = 8"));
+    }
+
+    #[test]
+    fn a_file_with_only_a_version_gets_every_default() {
+        let config = Config::parse("version = 2\n").expect("缺字段必须能启动");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn page_size_override_wins_and_is_clamped() {
+        let mut config = Config::default();
+        config.input.page_size = Some(5);
+        assert_eq!(config.page_size(), 5);
+        assert_eq!(config.theme_for(true).geometry.items_per_page, 5);
+        assert_eq!(config.theme_for(false).geometry.items_per_page, 5);
+
+        config.input.page_size = Some(99);
+        assert_eq!(config.page_size(), 9, "数字键 1..9 之外没有直达按键");
+        assert!(config.warnings().iter().any(|w| w.contains("page_size")));
+
+        config.input.page_size = Some(0);
+        assert_eq!(config.page_size(), 1);
+        config.input.page_size = None;
+        assert_eq!(config.page_size(), 8, "不写时沿用主题几何");
+    }
+
+    #[test]
+    fn fuzzy_defaults_match_the_core_defaults() {
+        let config = Config::default();
+        assert!(config.fuzzy.any_enabled());
+        let groups = config.fuzzy_config();
+        assert!(groups.nasal.enabled, "前后鼻音默认开");
+        assert!(groups.retroflex.enabled, "平翘舌默认开");
+        assert!(!groups.lateral.enabled, "边鼻音默认关");
+        assert!(!groups.labiodental.enabled, "唇齿音默认关");
+        let toggles = config.fuzzy_toggles();
+        assert!(toggles.n_ng && toggles.z_zh && toggles.c_ch && toggles.s_sh);
+        assert!(!toggles.l_n && !toggles.f_h);
+    }
+
+    #[test]
+    fn disabling_every_fuzzy_switch_disables_all_groups() {
+        let config = Config {
+            fuzzy: FuzzySettings {
+                n_ng: false,
+                an_ang: false,
+                en_eng: false,
+                in_ing: false,
+                l_n: false,
+                z_zh: false,
+                c_ch: false,
+                s_sh: false,
+                f_h: false,
+                penalty: DEFAULT_PENALTY,
+            },
+            ..Config::default()
+        };
+        assert!(!config.fuzzy.any_enabled());
+        let groups = config.fuzzy_config();
+        assert!(!groups.nasal.enabled);
+        assert!(!groups.retroflex.enabled);
+        assert!(!groups.lateral.enabled);
+        assert!(!groups.labiodental.enabled);
+    }
+
+    #[test]
+    fn engine_settings_change_is_detected_but_theme_change_is_not() {
+        let base = Config::default();
+        let mut changed = base.clone();
+        changed.input.page_size = Some(5);
+        changed.input.default_mode = DefaultMode::English;
+        changed.input.punctuation = PunctuationStyle::Halfwidth;
+        changed.fuzzy.l_n = true;
+        assert!(base.engine_settings_differ(&changed));
+
+        let mut theme_only = base.clone();
+        theme_only.theme.ui.color_scheme = "dark".to_string();
+        assert!(!base.engine_settings_differ(&theme_only));
     }
 
     #[test]
