@@ -287,3 +287,59 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 3. 中英切换键仍只支持 Shift；翻页键可配，但「其它切换键」只是存进配置、不生效。
 4. GUI 的导入/导出用文本路径输入，没有原生文件选择框（避免再引一个 GTK 级依赖）。
 5. 默认每页仍是 8 条（沿用现有视觉设计），Spec 建议的 5 条可在 `[input].page_size` 改。
+
+## 10. 阶段 3：构建、打包与部署（2026-11-28/29）
+
+### 10.1 构建与体积/延迟基线（release，默认 profile = 无 LTO）
+
+| 项目 | 数值 |
+|---|---|
+| `ime-frontend-wayland` strip 后 | 4,883,496 B |
+| `ime-settings` strip 后 | 8,721,536 B |
+| `engine_key`（真引擎按键，绑核） | P50 18.1µs / P90 46.0µs / **P99 77.4µs** / P999 100.5µs（n=20274） |
+| `ime-bench run --scenario engine_key` | 可一键复现（`bench-results/` 门禁同路径） |
+
+**LTO / codegen-units=1 / panic=abort 评估**：
+
+- `panic = "abort"`：**结论为不启用**。引擎的「绝不吞键」兜底是 `catch_unwind`（`ime-core::engine_impl::guard`），abort 会把一次 panic 直接升级为进程死亡，与总 Spec「出错也要直通」冲突。此结论不依赖测量，已稳定成立。
+- thin LTO + `codegen-units = 1`：体积/延迟对比**待测**。2026-11-28 测量命令被用户暂停（未产生数据）；`Cargo.toml` 已回退到默认 profile，保持「树 = 已测基线」一致。需要时两行配置即可启用再测（记录点：本文件 §10.5.1）。
+
+其余构建项：词库由 `ime-dict-tool` 构建期预编译为 `zh-rime-ice.ridx`（mmap 加载，`dict_mmap_open`/冷热查询均有基准场景）；`scripts/package.sh` 一条命令产出三格式安装包；`packaging/install.sh` / `uninstall.sh` 即「等价 make install」。
+
+### 10.2 产物（dist/，2026-11-29 00:34，0.3.0）
+
+| 格式 | 大小 | 说明 |
+|---|---|---|
+| `rustime-0.3.0-linux-x86_64.tar.gz` | 39 M | 通用包：bin×2、theme.toml、词库、图标、字体（JetBrains Mono + Noto Sans CJK）、许可（含 rime-ice）、unit、install.sh/uninstall.sh |
+| `rustime_0.3.0_amd64.deb` | 31 M | Depends: libc6/libdbus-1-3/libxkbcommon0/libwayland-client0/libegl1/libgl1；Recommends fonts-noto-cjk |
+| `rustime-0.3.0-1-x86_64.pkg.tar.zst` | 37 M | 无 makepkg 环境按包格式组装（.PKGINFO/.INSTALL），PKGBUILD 供复现 |
+
+### 10.3 部署验收（全部真跑）
+
+1. **全新 HOME 安装冒烟**（`/tmp/pkg-smoke.sh`，头less sway + 装包二进制）：**PASS**
+   - `install.sh` 装到空 `$HOME/.local`：二进制/主题/词库/字体/许可/文档全就位；systemd unit 的 `@PREFIX@` 展开正确，含 `Restart=on-failure` + `StartLimitIntervalSec=60` + `StartLimitBurst=5` 与全部环境变量。
+   - 用**装好**的二进制在无头 sway 输入：`nihao` → 候选窗渲染帧 → 选 1 上屏「你好」；`shi` → 空格 → 「是」（应用累计「你好是」）。
+   - `uninstall.sh` 后：二进制、`share/rustime`、许可、unit 全清；用户配置 `~/.config/rustime/theme.toml` 保留未动。
+2. **systemd 强杀恢复 + 重启限频**（`/tmp/kill-recovery.sh`，真实 user systemd 用户管理器 + 装包二进制 + 独立无头 sway）：**PASS**
+   - transient unit 属性与发行 unit 一致（实测 `Restart=on-failure`、`RestartUSec=2s`、`StartLimitIntervalUSec=1min`、`StartLimitBurst=5`）。
+   - `kill -9` 主进程 → `NRestarts 0→1`，新 MainPID 存活 → **崩溃自动恢复成立**；恢复间隔仅 2s，应用无感知。
+   - 连续强杀：unit 停在 `failed`，journal 出现 `Start request repeated too quickly` → **限频成立**，不会崩溃式循环。
+3. 重启/注销再登录/休眠恢复：unit `WantedBy=graphical-session.target`（`PartOf`/`BindsTo`）静态确认；无头环境无法真实注销，标**未验证**。
+
+### 10.4 目标环境矩阵
+
+| 环境 | 结果 |
+|---|---|
+| Sway（日常组合，真实会话） | 全流程通过（键抓取、候选窗、多输出混合缩放等 E2E，见 §4） |
+| Hyprland | 本机未安装，未验证 |
+| GNOME / KDE (Wayland) | 本机未安装；且 Mutter/KWin 不实现 input-method-v2（install.md 已注明局限与理由） |
+| XWayland 应用 | Xwayland 在跑但无 xterm 等 X 客户端，本轮未覆盖（Chrome 走 Wayland 原生路径） |
+| 浏览器 | Chrome 151 E2E 通过（CDP 读 contenteditable 上屏文本，`scripts/e2e-chrome.sh`） |
+| GTK | GTK3 原生应用 E2E 通过（`scripts/e2e-gtk.sh`） |
+| Electron | 未单独测（无 Electron 应用；Chromium 内核可作参考） |
+
+### 10.5 已知问题 / 未验证
+
+1. **thin-LTO 对比数据缺失**（测量命令被暂停）。启用与否不影响功能正确性，只影响体积/延迟数字；待用户决策后补测或放弃该项。
+2. 「注销再登录/休眠恢复后自动可用」只在 unit 依赖关系层面确认，无真实会话回环验证。
+3. 0.2.0 版 dist 残留（旧 tar.gz/deb 由 package.sh 自动清理，旧目录/旧 pkg 需手动清，本次已清）。

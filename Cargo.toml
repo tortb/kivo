@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-only"
@@ -44,3 +44,5 @@ debug = 1
 [profile.release]
 opt-level = 3
 debug = 1
+# 阶段 3 实测：thin LTO + codegen-units=1 的体积/延迟对比与 panic=abort 结论见 docs/test-report.md §10。
+# 当前保持默认（无 LTO），等测量通过后再启用。

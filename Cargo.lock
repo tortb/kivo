@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "ime-bench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "ime-core",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "ime-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dbus",
  "ime-core",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "ime-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fst",
  "memmap2",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "ime-dict-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fst",
  "ime-core",
@@ -1267,14 +1267,14 @@ dependencies = [
 
 [[package]]
 name = "ime-frontend-ibus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ime-core",
 ]
 
 [[package]]
 name = "ime-frontend-wayland"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bitflags 2.13.2",
  "calloop 0.14.5",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "ime-preview"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ime-config",
  "ime-core",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "ime-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "image",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "ime-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cosmic-text",
  "ime-core",

@@ -4,6 +4,9 @@ Documentation=file://@PREFIX@/share/doc/rustime/install.md
 PartOf=graphical-session.target
 After=graphical-session.target
 BindsTo=graphical-session.target
+# 崩溃重启限频：60 秒内最多 5 次，超过就停在 failed，交给用户/系统判断。
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple

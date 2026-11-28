@@ -11,8 +11,8 @@ publish.workspace = true
 eframe = { version = "0.32", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ime-config = { path = "../ime-config" }
-ime-core = { version = "0.2.0", path = "../ime-core" }
-ime-ui = { version = "0.2.0", path = "../ime-ui" }
+ime-core = { version = "0.3.0", path = "../ime-core" }
+ime-ui = { version = "0.3.0", path = "../ime-ui" }
 toml = "0.8"
 # 阶段 8 在 iced 与 slint 之间选型并说明理由，见 docs/phase-8.md。
 

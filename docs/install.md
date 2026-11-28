@@ -20,8 +20,8 @@ GNOME / KDE / X11 要等 IBus 前端（`crates/ime-frontend-ibus`，当前为骨
 ### 2.1 通用 tarball
 
 ```sh
-tar xzf rustime-0.2.0-linux-x86_64.tar.gz
-cd rustime-0.2.0-linux-x86_64
+tar xzf rustime-0.3.0-linux-x86_64.tar.gz
+cd rustime-0.3.0-linux-x86_64
 ./install.sh --enable            # 装到 ~/.local，并启用 systemd user unit
 # 或：./install.sh --prefix /usr  # 系统级安装（需要 sudo，不自动启用）
 ```
@@ -31,7 +31,7 @@ cd rustime-0.2.0-linux-x86_64
 ### 2.2 Debian / Ubuntu
 
 ```sh
-sudo dpkg -i rustime_0.2.0_amd64.deb
+sudo dpkg -i rustime_0.3.0_amd64.deb
 sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / wayland / libegl1 / libgl1）
 systemctl --user daemon-reload
 systemctl --user enable --now rust-ime.service
@@ -41,11 +41,11 @@ systemctl --user enable --now rust-ime.service
 
 ```sh
 # 直接安装 scripts/package.sh 产出的包（内容与 tarball/deb 同一份）
-sudo pacman -U rustime_0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U rustime_0.3.0-1-x86_64.pkg.tar.zst
 
 # 或用 PKGBUILD 自己构建
 scripts/package.sh
-cp dist/rustime-0.2.0-linux-x86_64.tar.gz packaging/
+cp dist/rustime-0.3.0-linux-x86_64.tar.gz packaging/
 cd packaging && makepkg -si
 
 systemctl --user daemon-reload
