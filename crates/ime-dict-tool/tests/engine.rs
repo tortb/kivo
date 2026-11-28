@@ -208,35 +208,31 @@ fn apostrophe_with_no_composition_is_a_pairing_quote() {
     let _ = std::fs::remove_file(&fx.path);
 }
 
-/// D28=A：方向键移动高亮，且高亮跟着页一起交给渲染层。
+/// D28=A 与阶段 9 的键位表：`↓`/`↑`/`Tab` 移高亮（循环），`←`/`→` 翻页。
 #[test]
-fn arrow_keys_move_the_highlight_within_the_page() {
+fn tab_and_vertical_arrows_move_the_highlight() {
     let fx = fix();
     let mut e = engine(&fx);
     type_all(&mut e, "nihao");
     assert_eq!(
         e.process_key(press(
-            Key::Arrow(ime_core::input::Arrow::Right),
+            Key::Arrow(ime_core::input::Arrow::Down),
             Modifiers::NONE,
             10
         ))
         .candidates
         .selected,
         1,
-        "右移一格"
+        "下移一格"
     );
+    let out = e.process_key(press(Key::Tab, Modifiers::NONE, 11));
+    assert_eq!(out.candidates.selected, 2, "Tab 也是下移");
     let out = e.process_key(press(
-        Key::Arrow(ime_core::input::Arrow::Right),
-        Modifiers::NONE,
-        11,
-    ));
-    assert_eq!(out.candidates.selected, 2);
-    let out = e.process_key(press(
-        Key::Arrow(ime_core::input::Arrow::Left),
+        Key::Arrow(ime_core::input::Arrow::Up),
         Modifiers::NONE,
         12,
     ));
-    assert_eq!(out.candidates.selected, 1, "左移回来");
+    assert_eq!(out.candidates.selected, 1, "上移回来");
     assert_eq!(out.preedit.text.as_str(), "nihao", "移动高亮不该动组合串");
 }
 
@@ -377,15 +373,16 @@ fn digit_selects_the_nth_candidate_and_keeps_the_remainder() {
 }
 
 #[test]
-fn digit_beyond_the_page_passes_through() {
+fn digit_beyond_the_page_is_eaten_not_leaked() {
     let fx = fix();
     let mut e = engine(&fx);
     type_all(&mut e, "nihao");
-    // 一页 7 条，所以 8 和 9 没有对应候选。
+    // 一页 7 条，所以 8 和 9 没有对应候选：必须**消费掉**，绝不能漏成应用里的数字。
     for d in [8, 9] {
         let out = e.process_key(press(Key::Digit(d), Modifiers::NONE, 7));
-        assert!(!out.consumed, "越界数字键 {d} 必须交还应用");
-        assert!(out.commit.is_none());
+        assert!(out.consumed, "组合中越界数字键 {d} 必须被吃掉");
+        assert!(out.commit.is_none(), "没有候选可选，不该上屏");
+        assert_eq!(out.preedit.text.as_str(), "nihao", "组合串不受影响");
     }
     let _ = std::fs::remove_file(&fx.path);
 }
@@ -557,29 +554,93 @@ fn action_modifiers_arrows_and_function_keys_pass_through() {
 }
 
 #[test]
-fn punctuation_is_converted_to_fullwidth_and_the_composition_survives() {
+fn punctuation_commits_the_first_candidate_then_the_fullwidth_mark() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    // `,` 与 `.` 在组合中是翻页键（阶段 9 键位表），所以这里只测其余标点。
+    for (c, want) in [
+        ('?', "你？"),
+        ('!', "你！"),
+        (';', "你；"),
+        (':', "你："),
+        ('(', "你（"),
+        (')', "你）"),
+    ] {
+        type_all(&mut e, "ni");
+        let out = type_char(&mut e, c, 3);
+        assert!(out.consumed, "{c} 应被转成全角");
+        assert_eq!(
+            out.commit.as_deref(),
+            Some(want),
+            "Spec §3.1：有候选先上屏首选，标点接在同一条 commit 里"
+        );
+        assert!(out.preedit.text.is_empty(), "上屏后组合必须清空");
+        assert!(out.candidates.visible().is_empty(), "上屏后候选条必须清空");
+    }
+    let _ = std::fs::remove_file(&fx.path);
+}
+
+#[test]
+fn punctuation_keeps_composition_when_configured_off() {
+    let fx = fix();
+    let cfg = EngineConfig {
+        punctuation_commits_candidate: false,
+        ..EngineConfig::default()
+    };
+    let mut e = PinyinEngine::with_config(&fx.dict, &fx.prefixes, cfg);
+    type_all(&mut e, "ni");
+    let out = type_char(&mut e, '?', 3);
+    assert!(out.consumed);
+    assert_eq!(out.commit.as_deref(), Some("？"));
+    assert_eq!(out.preedit.text.as_str(), "ni", "关掉开关后组合原样保留");
+    let _ = std::fs::remove_file(&fx.path);
+}
+
+#[test]
+fn punctuation_falls_back_to_raw_pinyin_when_no_candidate_covers_the_input() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    let typed = type_all(&mut e, "qqqq");
+    assert!(typed.candidates.visible().is_empty(), "接不出词就没有候选");
+    let out = type_char(&mut e, '?', 5);
+    assert_eq!(
+        out.commit.as_deref(),
+        Some("qqqq？"),
+        "没有候选可用时退回原始拼音，不能吞字母"
+    );
+    assert!(out.preedit.text.is_empty());
+    let _ = std::fs::remove_file(&fx.path);
+}
+
+#[test]
+fn quote_pairing_survives_a_punctuation_commit() {
     let fx = fix();
     let mut e = engine(&fx);
     type_all(&mut e, "ni");
-    for (c, want) in [
-        (',', "，"),
-        ('.', "。"),
-        ('?', "？"),
-        ('!', "！"),
-        (';', "；"),
-        (':', "："),
-        ('(', "（"),
-        (')', "）"),
-    ] {
-        let out = type_char(&mut e, c, 3);
-        assert!(out.consumed, "{c} 应被转成全角");
-        assert_eq!(out.commit.as_deref(), Some(want));
-        assert_eq!(
-            out.preedit.text.as_str(),
-            "ni",
-            "标点前不必先上屏拼音（一次按键只一次 commit）"
-        );
-    }
+    let a = type_char(&mut e, '"', 3);
+    assert_eq!(a.commit.as_deref(), Some("你“"));
+    type_all(&mut e, "ni");
+    let b = type_char(&mut e, '"', 6);
+    assert_eq!(
+        b.commit.as_deref(),
+        Some("你”"),
+        "开/闭引号状态不随组合清空"
+    );
+    let _ = std::fs::remove_file(&fx.path);
+}
+
+/// `,` `.` `-` `=` 在组合中是翻页键，没有组合时仍是标点。
+#[test]
+fn comma_and_period_page_while_composing_and_stay_punctuation_otherwise() {
+    let fx = fix();
+    let mut e = engine(&fx);
+    let idle = type_char(&mut e, ',', 1);
+    assert_eq!(idle.commit.as_deref(), Some("，"), "无组合时逗号就是逗号");
+    type_all(&mut e, "nihao");
+    let out = type_char(&mut e, ',', 2);
+    assert!(out.consumed);
+    assert!(out.commit.is_none(), "组合中逗号是翻页键，不上屏");
+    assert_eq!(out.preedit.text.as_str(), "nihao");
     let _ = std::fs::remove_file(&fx.path);
 }
 

@@ -1,0 +1,44 @@
+# Maintainer: RustIME contributors
+# 用法：
+#   scripts/package.sh                 # 生成 dist/rustime-<ver>-linux-x86_64.tar.gz
+#   cp dist/rustime-<ver>-linux-x86_64.tar.gz packaging/
+#   cd packaging && makepkg -si
+#
+# 这里安装的是已经过测试的 release 产物（含词库/字体/图标），不重复编译引擎。
+pkgname=rustime
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Rust 编写的 Linux 中文拼音输入法（Wayland input-method-v2 前端，双胶囊候选窗）"
+arch=('x86_64')
+license=('GPL-3.0-only')
+depends=('dbus' 'wayland' 'libxkbcommon')
+optdepends=('noto-fonts-cjk: 不装也行，包内已带 Noto Sans CJK 常规字重')
+provides=('rustime')
+conflicts=('rustime-git')
+install=rustime.install
+source=("rustime-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  local src="$srcdir/rustime-$pkgver-linux-x86_64"
+
+  install -Dm755 "$src/bin/ime-frontend-wayland" "$pkgdir/usr/bin/ime-frontend-wayland"
+  install -Dm755 "$src/bin/ime-settings" "$pkgdir/usr/bin/ime-settings"
+
+  install -d "$pkgdir/usr/share/rustime/icons" \
+    "$pkgdir/usr/share/rustime/fonts/jetbrains" \
+    "$pkgdir/usr/share/rustime/fonts/cjk"
+  install -Dm644 "$src/share/rustime/theme.toml" "$pkgdir/usr/share/rustime/theme.toml"
+  install -Dm644 "$src/share/rustime/zh-rime-ice.ridx" "$pkgdir/usr/share/rustime/zh-rime-ice.ridx"
+  install -m644 "$src/share/rustime/icons/"*.svg "$pkgdir/usr/share/rustime/icons/"
+  install -m644 "$src/share/rustime/fonts/jetbrains/"* "$pkgdir/usr/share/rustime/fonts/jetbrains/"
+  install -m644 "$src/share/rustime/fonts/cjk/"* "$pkgdir/usr/share/rustime/fonts/cjk/"
+
+  install -Dm644 "$src/lib/systemd/user/rust-ime.service" \
+    "$pkgdir/usr/lib/systemd/user/rust-ime.service"
+
+  install -d "$pkgdir/usr/share/licenses/rustime"
+  install -m644 "$src/share/licenses/rustime/"* "$pkgdir/usr/share/licenses/rustime/"
+
+  install -Dm644 "$src/share/doc/rustime/install.md" "$pkgdir/usr/share/doc/rustime/install.md"
+}

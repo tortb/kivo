@@ -111,9 +111,22 @@ impl fmt::Debug for Key {
         match self {
             Self::Letter(c) => write!(f, "Letter({c})"),
             Self::Digit(d) => write!(f, "Digit({d})"),
+            Self::Space => f.write_str("Space"),
+            Self::Enter => f.write_str("Enter"),
+            Self::Escape => f.write_str("Escape"),
+            Self::Backspace => f.write_str("Backspace"),
+            Self::Delete => f.write_str("Delete"),
+            Self::Tab => f.write_str("Tab"),
+            Self::PageUp => f.write_str("PageUp"),
+            Self::PageDown => f.write_str("PageDown"),
+            Self::Home => f.write_str("Home"),
+            Self::End => f.write_str("End"),
+            Self::Arrow(a) => write!(f, "Arrow({a:?})"),
             Self::Symbol(c) => write!(f, "Symbol({c:?})"),
+            Self::BareModifier(m) => write!(f, "BareModifier({m:?})"),
+            Self::Function(n) => write!(f, "Function({n})"),
             Self::Other(raw) => write!(f, "Other({raw:#x})"),
-            other => write!(f, "{other:?}"),
+            Self::Unknown => f.write_str("Unknown"),
         }
     }
 }
@@ -326,5 +339,22 @@ mod tests {
         );
         assert_eq!(format!("{:?}", Key::Letter('n')), "Letter(n)");
         assert_eq!(format!("{:?}", Key::Other(0xff00)), "Other(0xff00)");
+        // 回归：旧实现的 fallback 分支 `{other:?}` 会递归调用自己，打印 PageDown 就栈溢出。
+        for key in [
+            Key::PageDown,
+            Key::PageUp,
+            Key::Space,
+            Key::Enter,
+            Key::Escape,
+            Key::Backspace,
+            Key::Tab,
+            Key::Arrow(Arrow::Left),
+            Key::BareModifier(BareModifier::Shift),
+            Key::Function(5),
+            Key::Unknown,
+        ] {
+            let text = format!("{key:?}");
+            assert!(!text.is_empty(), "每个变体都必须能打印");
+        }
     }
 }

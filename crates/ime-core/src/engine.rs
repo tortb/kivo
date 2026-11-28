@@ -3,6 +3,27 @@
 use crate::input::KeyEvent;
 use crate::output::EngineOutput;
 
+/// 当前的输入模式。前端用它画「中 / 英」状态。
+///
+/// 为什么不由 [`EngineOutput`] 带出来：那个结构在引擎里有十几处字面量，多一个字段就要
+/// 改十几处；模式变化频率低（用户按 Shift 才变），走 trait 方法查一次更省。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum InputMode {
+    /// 中文（拼音组合）。
+    #[default]
+    Chinese,
+    /// 英文（按键直通）。
+    English,
+}
+
+impl InputMode {
+    /// 是否中文模式。
+    #[must_use]
+    pub fn is_chinese(self) -> bool {
+        matches!(self, Self::Chinese)
+    }
+}
+
 /// 拼音引擎。
 ///
 /// # 对象安全
@@ -26,8 +47,13 @@ pub trait ImeEngine {
     /// 且 `KeyEvent::time_us` 在会话内非递减。
     fn process_key(&mut self, ev: KeyEvent) -> EngineOutput;
 
-    /// 丢弃当前组合与内部状态（失焦、切换窗口、密码框直通时前端必须调用）。
+    /// 丢弃当前组合与内部状态（失焦、切窗口、密码框直通时前端必须调用）。
     fn reset(&mut self);
+
+    /// 当前输入模式。默认实现固定返回中文，便于只关心组合逻辑的实现。
+    fn mode(&self) -> InputMode {
+        InputMode::Chinese
+    }
 }
 
 #[cfg(test)]

@@ -1,30 +1,59 @@
-//! # ime-ui —— 候选窗渲染（骨架）
+//! # ime-ui —— 候选窗的视图层：主题 token、布局、绘制。
 //!
-//! 阶段 7 填充：`wl_shm` 缓冲、`tiny-skia` 绘制、`cosmic-text` 排字、字形缓存、
-//! 双缓冲与 damage 提交、分数缩放、亮/暗主题。
+//! 职责边界只有一句：**把"这一屏该显示什么"画成像素**，不做任何输入决策。
 //!
-//! 这里只消费 [`ime_core`] 的输出类型，不做任何输入决策；
-//! 允许被 Wayland 前端复用，**禁止**被 `ime-core` 反向依赖。
+//! ```text
+//! Snapshot（拼音 / 模式 / 候选页）
+//!    → layout()  纯几何，单位是物理像素，可单测、可命中测试
+//!    → Renderer::draw()  tiny-skia + cosmic-text，缓存排版与图标
+//!    → Pixmap（预乘 RGBA，可直接送 wl_shm）
+//! ```
+//!
+//! 三个前端（Wayland `input_popup_surface`、X11 自绘窗、IBus 面板）共用这一层，
+//! 因此这里**不依赖任何协议 crate**，也**不读配置文件**（IO 在 `ime-config`）。
+//!
+//! 唯一反向依赖是 [`ime_core`] 的 `CandidatePage` / `InputMode`（纯数据）。
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
-use ime_core::CandidatePage;
-
-/// 渲染层（阶段 7）。当前只有 R1 spike：证明排出来的字形像素真的进了 `Pixmap`。
+pub mod icons;
+pub mod layout;
 pub mod render;
-/// 主题与几何：数值全部来自 `docs/phase-6.md` §3 对参考图的实测。
+pub mod svg;
+pub mod text;
 pub mod theme;
 
-/// 一屏候选渲染所需的最小信息：组合串 + 候选页 + 是否带拼音注释。
-#[derive(Clone, Copy, Debug)]
-pub struct LayoutRequest<'a> {
-    /// 要显示的候选页。**高亮项在页上**（`page.selected`）：D28=A 之后它是引擎状态，
-    /// 跟着候选页一起到渲染层，这里不再单独放一份，免得出现两个真相。
-    pub page: CandidatePage,
-    /// 当前组合串（preedit 胶囊里的那段文本）。
-    pub preedit: &'a str,
-    /// 是否绘制拼音注释（Spec 阶段 7 任务 5 的可选项）。
-    pub show_comment: bool,
+pub use layout::{Hit, ItemBox, Layout, Rect, Snapshot};
+pub use render::Renderer;
+pub use theme::{Colors, Fonts, Geometry, Motion, Rgba, Shadow, Theme, ThemeFile};
+
+/// 从候选文本里截出一段能放进宽度的前缀（绘制层用，带省略号）。
+///
+/// 单独导出是因为 X11/IBus 两个前端也要同一套截断规则，避免"同一个词在两处被截得不一样"。
+#[must_use]
+pub fn truncate_for_width(text: &str, max_w: f32, size_px: f32) -> String {
+    if max_w <= 0.0 {
+        return String::new();
+    }
+    let mut width = 0.0f32;
+    let mut out = String::new();
+    // 省略号自己也要占位置：先给它留一个字宽，否则截完再加省略号会溢出去。
+    let ellipsis = size_px * 0.6;
+    for ch in text.chars() {
+        let adv = if ch.is_ascii() {
+            size_px * 0.6
+        } else {
+            size_px
+        };
+        if width + adv + ellipsis > max_w && !out.is_empty() {
+            out.push('…');
+            return out;
+        }
+        width += adv;
+        out.push(ch);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -32,14 +61,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_request_carries_a_copyable_page() {
-        let req = LayoutRequest {
-            page: CandidatePage::EMPTY,
-            preedit: "",
-            show_comment: true,
-        };
-        let same = req;
-        assert_eq!(same.page.len, 0);
-        assert!(same.show_comment);
+    fn truncation_keeps_the_prefix_and_adds_an_ellipsis() {
+        let out = truncate_for_width("中华人民共和国万岁", 40.0, 20.0);
+        assert_eq!(out, "中…", "20px 的字，40px 只放得下一个再加省略号");
+        assert_eq!(
+            truncate_for_width("你好", 100.0, 20.0),
+            "你好",
+            "放得下就别动"
+        );
+        assert_eq!(truncate_for_width("abc", 0.0, 20.0), "");
     }
 }

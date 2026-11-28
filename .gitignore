@@ -6,4 +6,5 @@
 *.trace
 .DS_Store
 /build/
+/dist/
 /third_party/

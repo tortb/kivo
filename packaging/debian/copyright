@@ -1,0 +1,27 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: RustIME
+Source: local
+
+Files: *
+Copyright: RustIME contributors
+License: GPL-3.0-only
+ 本项目整体以 GPL-3.0-only 发布；全文见 /usr/share/licenses/rustime/LICENSE。
+
+Files: usr/share/rustime/fonts/jetbrains/*
+Copyright: 2020 The JetBrains Mono Project Authors
+License: OFL-1.1
+ SIL Open Font License 1.1；全文见
+ /usr/share/rustime/fonts/jetbrains/OFL.txt。
+
+Files: usr/share/rustime/fonts/cjk/*
+Copyright: 2014-2021 Adobe (http://www.adobe.com/), Noto is a trademark of Google Inc.
+License: OFL-1.1
+ Noto Sans CJK 与 Source Han Sans 同源字形；许可证与版权全文见
+ /usr/share/rustime/fonts/cjk/LICENSE-NotoSansCJK.txt。
+
+Files: usr/share/rustime/zh-rime-ice.ridx
+Copyright: rime-ice contributors
+License: GPL-3.0-only
+ 词库由 rime-ice 离线转换而来，未修改解码语义；
+ 来源 https://github.com/iDvel/rime-ice，GPL-3.0 全文见
+ /usr/share/licenses/rustime/LICENSE-rime-ice。

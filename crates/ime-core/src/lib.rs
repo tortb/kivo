@@ -46,7 +46,7 @@ pub use bigram::Bigram;
 pub use buffer::InlineStr;
 pub use candidate::{Candidate, CandidateKind, CandidatePage};
 pub use dict::Dict;
-pub use engine::ImeEngine;
+pub use engine::{ImeEngine, InputMode};
 pub use engine_impl::PinyinEngine;
 pub use input::{Arrow, BareModifier, Key, KeyEvent, Modifiers};
 pub use output::{EngineOutput, Preedit};

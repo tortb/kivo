@@ -1,14 +1,713 @@
-//! # ime-config —— 配置与热重载（骨架）
+//! # ime-config —— 配置、主题加载与热重载
 //!
-//! 阶段 8 填充：TOML 结构与默认值、版本迁移、非法配置回滚、
-//! 以及设置进程 → 输入法进程的热重载通知协议。
+//! 三层职责，都**不在按键热路径上**：
 //!
-//! 约束：本 crate 不得出现在按键热路径上（配置读取发生在启动与重载时，不在 `process_key` 内）。
+//! 1. [`Config`]：`theme.toml` 的完整 schema（两套主题 + 方向/透明度 + 键位）。
+//! 2. [`load`]：按 XDG 顺序找文件，非法配置回退内置并给出可打印的原因。
+//! 3. [`Watcher`] / [`SystemScheme`]：配置文件 mtime 轮询与 portal `color-scheme` 订阅。
+//!
+//! 主题 token 的**权威定义在 `ime-ui`**（`ThemeFile`）；这里只加"怎么选、何时换"。
 
 #![forbid(unsafe_code)]
 
-/// 配置文件的当前版本号，阶段 8 的迁移逻辑以此为起点。
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use ime_core::{Arrow, BareModifier, Key};
+use ime_ui::theme::{Direction, Theme, ThemeFile};
+use serde::{Deserialize, Serialize};
+
+/// 配置文件的当前版本号。
 pub const CONFIG_VERSION: u32 = 1;
 
-// 迁移逻辑假设版本号非零，编译期锁死。
-const _: () = assert!(CONFIG_VERSION >= 1);
+/// 安装后的系统级默认配置。
+pub const SYSTEM_CONFIG: &str = "/usr/share/rustime/theme.toml";
+/// 包管理器放置的站点级配置（管理员可改）。
+pub const ETC_CONFIG: &str = "/etc/rustime/theme.toml";
+/// 应用名（XDG 目录、systemd unit、环境变量前缀都用它）。
+pub const APP_DIR: &str = "rustime";
+
+/// 一次配置加载的来源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// 读到了这个文件。
+    File(PathBuf),
+    /// 没有任何文件，使用内置默认值。
+    Builtin,
+}
+
+impl Source {
+    /// 给日志用的一行说明。
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::File(path) => path.display().to_string(),
+            Self::Builtin => "内置默认".to_string(),
+        }
+    }
+}
+
+/// 键位可以映射成的动作。只覆盖"前端替引擎翻译"的这一小组；
+/// 字母、数字、空格、退格等语义键仍由引擎直接处理。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// 下一页。
+    NextPage,
+    /// 上一页。
+    PrevPage,
+    /// 选本页第 n 个（1 起；n = 2/3 由可选快捷键触发）。
+    Select(u8),
+}
+
+/// `[keys]` 段。名字是不区分大小写的按键名（`minus`、`PageDown`、`right`…）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keys {
+    /// 下一页。
+    pub next_page: Vec<String>,
+    /// 上一页。
+    pub prev_page: Vec<String>,
+    /// 选第二个候选（默认关闭，`;` 是空出来的）。
+    pub select_second: Option<String>,
+    /// 选第三个候选（默认关闭）。
+    pub select_third: Option<String>,
+    /// 中英切换用的裸修饰键。目前引擎只认 `Shift`；写别的值会给出警告。
+    pub toggle_mode: Vec<String>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Self {
+            next_page: strings(&["equal", "period", "PageDown", "Right"]),
+            prev_page: strings(&["minus", "comma", "PageUp", "Left"]),
+            select_second: None,
+            select_third: None,
+            toggle_mode: strings(&["Shift"]),
+        }
+    }
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// 按键名是否指的就是这个键。
+fn name_matches(name: &str, key: Key) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    match key {
+        Key::Symbol(c) => match n.as_str() {
+            "minus" | "-" => c == '-',
+            "equal" | "equals" | "=" => c == '=',
+            "comma" | "," => c == ',',
+            "period" | "dot" | "." => c == '.',
+            "semicolon" | ";" => c == ';',
+            "apostrophe" | "quote" | "'" => c == '\'',
+            _ => false,
+        },
+        Key::PageDown => n == "pagedown" || n == "next",
+        Key::PageUp => n == "pageup" || n == "prior",
+        Key::Tab => n == "tab",
+        Key::Arrow(Arrow::Left) => n == "left",
+        Key::Arrow(Arrow::Right) => n == "right",
+        Key::Arrow(Arrow::Up) => n == "up",
+        Key::Arrow(Arrow::Down) => n == "down",
+        Key::BareModifier(m) => matches!(
+            (n.as_str(), m),
+            ("shift", BareModifier::Shift)
+                | ("control" | "ctrl", BareModifier::Control)
+                | ("alt", BareModifier::Alt)
+                | ("super" | "meta" | "win", BareModifier::Super)
+        ),
+        _ => false,
+    }
+}
+
+impl Keys {
+    /// 组合中按下的键是否应被翻译成翻页/选词动作。
+    ///
+    /// 组合之外一律返回 `None`：`-`、`,` 这些字符在没打字时必须原样进应用。
+    #[must_use]
+    pub fn action(&self, key: Key, composing: bool) -> Option<Action> {
+        if !composing {
+            return None;
+        }
+        if self.next_page.iter().any(|n| name_matches(n, key)) {
+            return Some(Action::NextPage);
+        }
+        if self.prev_page.iter().any(|n| name_matches(n, key)) {
+            return Some(Action::PrevPage);
+        }
+        if self
+            .select_second
+            .as_deref()
+            .is_some_and(|n| name_matches(n, key))
+        {
+            return Some(Action::Select(2));
+        }
+        if self
+            .select_third
+            .as_deref()
+            .is_some_and(|n| name_matches(n, key))
+        {
+            return Some(Action::Select(3));
+        }
+        None
+    }
+
+    /// 是否把 Shift 作为中英切换键（当前引擎只支持 Shift）。
+    #[must_use]
+    pub fn shifts_mode(&self) -> bool {
+        self.toggle_mode
+            .iter()
+            .any(|n| name_matches(n, Key::BareModifier(BareModifier::Shift)))
+    }
+
+    /// 配置里能看出来但当前实现不支持的项（启动日志用）。
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.shifts_mode() {
+            out.push("keys.toggle_mode 目前只支持 Shift；已忽略其他值".to_string());
+        }
+        let known = |n: &str| {
+            [
+                "minus",
+                "equal",
+                "equals",
+                "comma",
+                "period",
+                "dot",
+                "semicolon",
+                "apostrophe",
+                "quote",
+                "pageup",
+                "pagedown",
+                "next",
+                "prior",
+                "tab",
+                "left",
+                "right",
+                "up",
+                "down",
+                "shift",
+                "control",
+                "ctrl",
+                "alt",
+                "super",
+                "meta",
+                "win",
+                "-",
+                "=",
+                ",",
+                ".",
+                ";",
+                "'",
+            ]
+            .iter()
+            .any(|k| n.trim().eq_ignore_ascii_case(k))
+        };
+        for name in self
+            .next_page
+            .iter()
+            .chain(&self.prev_page)
+            .chain(self.select_second.iter())
+            .chain(self.select_third.iter())
+        {
+            if !known(name) {
+                out.push(format!("keys 里的 {name:?} 不是已知按键名，已忽略"));
+            }
+        }
+        out
+    }
+}
+
+/// `theme.toml` 的完整内容：主题两套 + 键位 + 版本。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// schema 版本（迁移用）。
+    pub version: u32,
+    /// 键位。
+    pub keys: Keys,
+    /// 主题与 UI 偏好（`ui` / `dark` / `light` 三段）。
+    #[serde(flatten)]
+    pub theme: ThemeFile,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            keys: Keys::default(),
+            theme: ThemeFile::builtin(),
+        }
+    }
+}
+
+impl Config {
+    /// 把 TOML 文本解析成配置。错误信息带行号，能直接打印给用户。
+    ///
+    /// # Errors
+    ///
+    /// TOML 语法或类型不对时返回 `toml` 的说明。
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| format!("配置解析失败: {e}"))
+    }
+
+    /// 按 `ui.color_scheme` 选一套主题并应用透明度。
+    ///
+    /// `system_dark = None` 表示读不到系统偏好；`auto` 时按 Spec 回退到浅色。
+    #[must_use]
+    pub fn resolve_theme(&self, system_dark: Option<bool>) -> Theme {
+        let pref = std::env::var("RUSTIME_COLOR_SCHEME")
+            .unwrap_or_else(|_| self.theme.ui.color_scheme.clone());
+        match pref.trim().to_ascii_lowercase().as_str() {
+            "dark" => self.theme_for(true),
+            "light" => self.theme_for(false),
+            "auto" | "" => self.theme_for(system_dark.unwrap_or(false)),
+            _ => self.theme_for(false),
+        }
+    }
+
+    /// 直接取深/浅主题（预览与测试用；不受环境变量与系统偏好影响）。
+    #[must_use]
+    pub fn theme_for(&self, dark: bool) -> Theme {
+        let mut theme = self.theme.pick(dark).clone();
+        // 引擎的页容量在启动时固定；两套主题必须画同一页，否则数字选词会错位。
+        theme.geometry.items_per_page = self.page_size() as u8;
+        theme.with_window_opacity(self.theme.ui.opacity)
+    }
+
+    /// 引擎与界面共用的每页候选数（取深色主题的值，非法值夹到 1..=9）。
+    #[must_use]
+    pub fn page_size(&self) -> usize {
+        self.theme.dark.geometry.page_size()
+    }
+
+    /// 像素密度无关的候选窗最大宽度上限：屏幕逻辑宽度 × 0.8（由前端填入）。
+    ///
+    /// 这里只给出比例；具体像素值要等前端拿到输出尺寸后计算。
+    pub const MAX_WIDTH_SCREEN_RATIO: f32 = 0.8;
+
+    /// 启动时能看出来的配置问题。
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = self.keys.warnings();
+        if self.version > CONFIG_VERSION {
+            out.push(format!(
+                "配置版本 {} 比程序支持的 {CONFIG_VERSION} 新；未知字段会被忽略",
+                self.version
+            ));
+        }
+        if self.theme.ui.direction == Direction::Vertical {
+            out.push("ui.direction = vertical 尚未实现，本次按 horizontal 绘制".to_string());
+        }
+        if !(0.2..=1.0).contains(&self.theme.ui.opacity) {
+            out.push(format!(
+                "ui.opacity = {} 超出 0.2..=1.0，已夹到边界",
+                self.theme.ui.opacity
+            ));
+        }
+        if !self.theme.ui.show_committed {
+            out.push(
+                "ui.show_committed = false 会让部分上屏只剩拼音；当前版本仍显示已上屏片段"
+                    .to_string(),
+            );
+        }
+        if self.theme.dark.geometry.items_per_page != self.theme.light.geometry.items_per_page {
+            out.push(
+                "dark/light 的 items_per_page 不一致：引擎只认深色那份，浅色主题已同步".to_string(),
+            );
+        }
+        out
+    }
+}
+
+/// 加载结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loaded {
+    /// 解析后的配置。
+    pub config: Config,
+    /// 从哪来的。
+    pub source: Source,
+    /// 非致命问题（未知键名、未实现的方向等）。
+    pub warnings: Vec<String>,
+}
+
+/// 按优先级返回候选配置路径（不检查存在性）。
+///
+/// 顺序：`RUSTIME_CONFIG` → `$XDG_CONFIG_HOME/rustime/theme.toml` →
+/// `~/.config/rustime/theme.toml` → `/etc/rustime/theme.toml` →
+/// `/usr/share/rustime/theme.toml` → 开发树 `assets/themes/theme.toml`。
+#[must_use]
+pub fn candidate_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(path) = std::env::var_os("RUSTIME_CONFIG") {
+        out.push(PathBuf::from(path));
+    }
+    if let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    {
+        out.push(base.join(APP_DIR).join("theme.toml"));
+    }
+    // 随可执行文件走的安装前缀（~/.local/bin → ~/.local/share/rustime，/usr/bin → /usr/share/rustime）。
+    if let Some(share) = install_share("theme.toml") {
+        out.push(share);
+    }
+    out.push(PathBuf::from(ETC_CONFIG));
+    out.push(PathBuf::from(SYSTEM_CONFIG));
+    // 开发期直接从仓库里读，装到系统里之后这个路径不存在，不构成依赖。
+    out.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/themes/theme.toml"
+    )));
+    out
+}
+
+/// 用户配置路径（热重载主要盯它；不存在时也允许被创建）。
+#[must_use]
+pub fn user_config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("RUSTIME_CONFIG") {
+        return PathBuf::from(path);
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(APP_DIR)
+        .join("theme.toml")
+}
+
+/// 确保用户配置文件存在（不存在就用内置默认写一份），返回它的路径。
+///
+/// # Errors
+///
+/// 目录建不出来或写文件失败。
+pub fn ensure_user_config() -> Result<PathBuf, String> {
+    let path = user_config_path();
+    if path.is_file() {
+        return Ok(path);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("配置路径没有父目录: {}", path.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("建不了配置目录 {}: {e}", parent.display()))?;
+    let text = toml::to_string_pretty(&Config::default())
+        .map_err(|e| format!("默认配置序列化失败: {e}"))?;
+    std::fs::write(&path, text).map_err(|e| format!("写不了 {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// 按可执行文件推导 `<prefix>/share/rustime/<name>`（存在才返回）。
+#[must_use]
+pub fn install_share(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let prefix = exe.parent()?.parent()?;
+    let path = prefix.join("share").join(APP_DIR).join(name);
+    path.exists().then_some(path)
+}
+
+/// 加载第一个存在的配置文件；都不存在时用内置默认。
+///
+/// 文件存在但解析失败时**不回退到内置**：那会让用户的错误配置静默失效。
+/// 调用方拿到 `Err` 后可以选择继续用上一份配置（热重载）或内置（启动）。
+///
+/// # Errors
+///
+/// 读文件失败或 TOML 非法。
+pub fn load() -> Result<Loaded, String> {
+    for path in candidate_paths() {
+        if path.is_file() {
+            return load_path(&path);
+        }
+    }
+    Ok(Loaded {
+        config: Config::default(),
+        source: Source::Builtin,
+        warnings: Vec::new(),
+    })
+}
+
+/// 从指定路径加载并校验。
+///
+/// # Errors
+///
+/// 读文件失败或 TOML 非法。
+pub fn load_path(path: &Path) -> Result<Loaded, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("读不了配置文件 {}: {e}", path.display()))?;
+    let config = Config::parse(&text)?;
+    let warnings = config.warnings();
+    Ok(Loaded {
+        config,
+        source: Source::File(path.to_path_buf()),
+        warnings,
+    })
+}
+
+/// 配置热重载：每秒至多检查一次 mtime。
+///
+/// 没有额外线程/ inotify 依赖，空闲时只有一次 `stat`；配置文件改动后下一次
+/// 事件循环 tick 就会换主题。
+#[derive(Debug)]
+pub struct Watcher {
+    paths: Vec<PathBuf>,
+    stamps: Vec<Option<(SystemTime, u64)>>,
+    last_check: Instant,
+}
+
+impl Watcher {
+    /// 盯住默认搜索路径。
+    #[must_use]
+    pub fn new() -> Self {
+        let paths = candidate_paths();
+        let stamps = paths.iter().map(|p| stamp(p)).collect();
+        Self {
+            paths,
+            stamps,
+            last_check: Instant::now(),
+        }
+    }
+
+    /// 轮询。返回 `Some(Ok(...))` 表示有变化且解析成功；
+    /// 解析失败返回 `Some(Err(...))`，调用方应保留旧配置并打日志。
+    pub fn poll(&mut self) -> Option<Result<Loaded, String>> {
+        if self.last_check.elapsed() < Duration::from_secs(1) {
+            return None;
+        }
+        self.last_check = Instant::now();
+        let mut changed = false;
+        for (path, old) in self.paths.iter().zip(&mut self.stamps) {
+            let now = stamp(path);
+            if *old != now {
+                *old = now;
+                changed = true;
+            }
+        }
+        if !changed {
+            return None;
+        }
+        Some(load())
+    }
+
+    /// 被盯住的路径（诊断用）。
+    #[must_use]
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+}
+
+impl Default for Watcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+// ---------------------------------------------------------------------------
+// xdg-desktop-portal color-scheme
+// ---------------------------------------------------------------------------
+
+const SCHEME_UNKNOWN: u8 = 0;
+const SCHEME_DARK: u8 = 1;
+const SCHEME_LIGHT: u8 = 2;
+
+fn scheme_byte(value: u32) -> u8 {
+    match value {
+        1 => SCHEME_DARK,
+        2 => SCHEME_LIGHT,
+        _ => SCHEME_UNKNOWN,
+    }
+}
+
+fn read_portal() -> Option<u32> {
+    use dbus::blocking::Connection;
+    let conn = Connection::new_session().ok()?;
+    let proxy = conn.with_proxy(
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        Duration::from_millis(1500),
+    );
+    let (variant,): (dbus::arg::Variant<u32>,) = proxy
+        .method_call(
+            "org.freedesktop.portal.Settings",
+            "Read",
+            ("org.freedesktop.appearance", "color-scheme"),
+        )
+        .ok()?;
+    Some(variant.0)
+}
+
+/// 系统配色偏好。`prefers_dark()` 读的是缓存值，永不阻塞。
+///
+/// 启动时同步读一次；之后在后台线程订阅 portal 的 `SettingChanged`。
+/// 没有 portal（sway/Hyprland 常见）时保持"未知"，由配置回退到浅色。
+#[derive(Clone, Debug)]
+pub struct SystemScheme {
+    latest: Arc<AtomicU8>,
+}
+
+impl SystemScheme {
+    /// 启动读取 + 订阅。读不到也返回一个"未知"的实例。
+    #[must_use]
+    pub fn start() -> Self {
+        let initial = read_portal().map_or(SCHEME_UNKNOWN, scheme_byte);
+        let latest = Arc::new(AtomicU8::new(initial));
+        let shared = Arc::clone(&latest);
+        // 订阅线程只做阻塞读与一次原子写；连接断了就退出，不重连（主题不是关键路径）。
+        let _ = std::thread::Builder::new()
+            .name("portal-color-scheme".to_string())
+            .spawn(move || watch_portal(shared));
+        Self { latest }
+    }
+
+    /// 是否偏好深色；`None` = 没读到。
+    #[must_use]
+    pub fn prefers_dark(&self) -> Option<bool> {
+        match self.latest.load(Ordering::Relaxed) {
+            SCHEME_DARK => Some(true),
+            SCHEME_LIGHT => Some(false),
+            _ => None,
+        }
+    }
+}
+
+fn watch_portal(state: Arc<AtomicU8>) {
+    use dbus::blocking::Connection;
+    use dbus::message::MatchRule;
+    let Ok(conn) = Connection::new_session() else {
+        return;
+    };
+    let rule = MatchRule::new_signal("org.freedesktop.portal.Settings", "SettingChanged");
+    let installed = conn.add_match::<(String, String, dbus::arg::Variant<u32>), _>(
+        rule,
+        move |(namespace, key, value), _, _| {
+            if namespace == "org.freedesktop.appearance" && key == "color-scheme" {
+                state.store(scheme_byte(value.0), Ordering::Relaxed);
+            }
+            true
+        },
+    );
+    if installed.is_err() {
+        return;
+    }
+    // process() 只在有消息/超时时返回；空闲时这里阻塞，不占 CPU。
+    while conn.process(Duration::from_secs(1)).is_ok() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_roundtrips_through_toml() {
+        let config = Config::default();
+        let text = toml::to_string_pretty(&config).expect("序列化");
+        let back = Config::parse(&text).expect("反序列化");
+        assert_eq!(back, config);
+        assert!(text.contains("[dark]"), "两套主题都要写出来");
+        assert!(text.contains("[keys]"));
+        assert!(text.contains("items_per_page = 8"));
+    }
+
+    #[test]
+    fn auto_scheme_falls_back_to_light_when_the_system_does_not_answer() {
+        let config = Config::default();
+        assert_eq!(config.resolve_theme(Some(true)).name, "dark");
+        assert_eq!(config.resolve_theme(Some(false)).name, "light");
+        assert_eq!(
+            config.resolve_theme(None).name,
+            "light",
+            "Spec：读不到系统偏好时默认浅色"
+        );
+    }
+
+    #[test]
+    fn explicit_scheme_wins_over_the_system() {
+        let mut config = Config::default();
+        config.theme.ui.color_scheme = "dark".to_string();
+        assert_eq!(config.resolve_theme(Some(false)).name, "dark");
+        config.theme.ui.color_scheme = "light".to_string();
+        assert_eq!(config.resolve_theme(Some(true)).name, "light");
+    }
+
+    #[test]
+    fn opacity_is_applied_but_text_stays_opaque() {
+        let mut config = Config::default();
+        config.theme.ui.opacity = 0.5;
+        let theme = config.resolve_theme(Some(true));
+        let base = Theme::dark();
+        assert!(theme.colors.preedit_bg.a < base.colors.preedit_bg.a);
+        assert_eq!(theme.colors.text.a, base.colors.text.a, "文字不该跟着变淡");
+        config.theme.ui.opacity = 0.0;
+        assert_eq!(
+            config.resolve_theme(Some(true)).colors.preedit_bg.a,
+            (f32::from(base.colors.preedit_bg.a) * 0.2).round() as u8,
+            "透明度夹到 0.2 下限"
+        );
+    }
+
+    #[test]
+    fn key_actions_only_fire_while_composing() {
+        let keys = Keys::default();
+        assert_eq!(keys.action(Key::Symbol('='), true), Some(Action::NextPage));
+        assert_eq!(keys.action(Key::Symbol('='), false), None);
+        assert_eq!(keys.action(Key::PageUp, true), Some(Action::PrevPage));
+        assert_eq!(keys.action(Key::Letter('x'), true), None);
+    }
+
+    #[test]
+    fn optional_second_and_third_shortcuts_are_opt_in() {
+        let mut keys = Keys::default();
+        assert_eq!(keys.action(Key::Symbol(';'), true), None);
+        keys.select_second = Some("semicolon".to_string());
+        keys.select_third = Some("'".to_string());
+        assert_eq!(keys.action(Key::Symbol(';'), true), Some(Action::Select(2)));
+        assert_eq!(
+            keys.action(Key::Symbol('\''), true),
+            Some(Action::Select(3))
+        );
+    }
+
+    #[test]
+    fn unknown_key_names_are_reported_not_fatal() {
+        let mut keys = Keys::default();
+        keys.next_page.push("f13".to_string());
+        assert!(keys.warnings().iter().any(|w| w.contains("f13")));
+    }
+
+    #[test]
+    fn parse_errors_are_readable() {
+        let err = Config::parse("version = [").expect_err("必须报错");
+        assert!(err.contains("配置解析失败"));
+    }
+
+    #[test]
+    fn watcher_sees_a_created_file_once_then_quiets_down() {
+        let dir = std::env::temp_dir().join(format!("rustime-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("theme.toml");
+        let mut watcher = Watcher::new();
+        // 直接构造只盯临时文件的 watcher：生产代码走候选路径，这里验证轮询逻辑本身。
+        watcher.paths = vec![path.clone()];
+        watcher.stamps = vec![stamp(&path)];
+        watcher.last_check = Instant::now() - Duration::from_secs(2);
+        assert!(watcher.poll().is_none(), "文件没出现时不该报变化");
+        std::fs::write(&path, "version = 1\n").unwrap();
+        watcher.last_check = Instant::now() - Duration::from_secs(2);
+        // 变化会被看到；但 load() 走的是候选路径，可能读不到这个临时文件——只验证"有变化"。
+        assert!(watcher.poll().is_some());
+        watcher.last_check = Instant::now() - Duration::from_secs(2);
+        assert!(watcher.poll().is_none(), "同一个 mtime 只报一次");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -4,34 +4,51 @@
 词库基于 [rime-ice](https://github.com/iDvel/rime-ice)，
 针对汉语易错拼音（前后鼻音、平翘舌、边鼻音、唇齿音）做专门优化。
 
-## 当前进度
+## 当前能力
 
-按总 Spec 分阶段验收开发，**一次只推进一个阶段**。
+| 模块 | 状态 |
+|---|---|
+| 核心引擎（整句转换、模糊音、纠错、简拼、bigram） | 完成（`docs/phase-3.md` / `phase-4.md`） |
+| rime-ice → mmap 词库 | 完成（`docs/phase-2.md`） |
+| Wayland 前端（`zwp_input_method_v2` + virtual keyboard） | 完成（`docs/phase-6.md` / `phase-7.md`） |
+| 候选窗（双胶囊、深浅主题、动效、分数缩放） | 完成（`docs/phase-9.md`） |
+| 配置 / 主题热重载 / portal 配色 | 完成（`ime-config` + `assets/themes/theme.toml`） |
+| 打包（tarball / Arch / Debian） | 完成（`packaging/`、`scripts/package.sh`） |
+| IBus 前端（GNOME / KDE / X11） | **未完成（骨架）**，总 Spec 阶段 9 |
+| 设置 GUI、托盘、云输入、竖排、完备软键盘 | 未完成，见 `docs/test-report.md` §8 |
 
-| 阶段 | 内容 | 状态 |
-| --- | --- | --- |
-| 1 | 工程骨架 + 延迟度量 + CI 红线门禁 | ✅ 完成（见 `docs/phase-1.md`） |
-| 2 | rime-ice → mmap 二进制词库 | ⏳ 未开始 |
-| 3 | 核心引擎（整句转换） | ⏳ 未开始 |
-| 4 | 模糊音、纠错、简拼 | ⏳ 未开始 |
-| 5 | 用户学习与后台线程 | ⏳ 未开始 |
-| 6 | Wayland 协议层 | ⏳ 未开始 |
-| 7 | 候选窗 | ⏳ 未开始 |
-| 8 | 配置、设置界面与托盘 | ⏳ 未开始 |
-| 9 | IBus 前端 | ⏳ 未开始 |
-| 10 | 兼容性打磨与发布 | ⏳ 未开始 |
+**当前可用的会话**：sway / Hyprland / niri / river 等提供
+`zwp_input_method_manager_v2` 的 wlroots 系合成器。
+GNOME/Mutter 与 KWin 不提供该协议，本前端会明确报错退出，不会假装可用。
 
-**现在还不能输入中文**：阶段 1 只建立度量体系与接口，`ime-core` 尚无任何拼音逻辑。
+## 快速开始（开发）
 
-## 体验红线
+```sh
+# 1) 词库（38 MB 离线产物）
+scripts/fetch-rime-ice.sh
+cargo run -q -p ime-dict-tool -- build --report build/zh-rime-ice-report.txt
 
-任何阶段都不得违反（详见总 Spec 0.2）：
+# 2) 离线预览候选窗（出 PNG 到 docs/preview/）
+cargo run -p ime-preview
+cargo run -p ime-preview -- --bench 20000 --scale 2    # 渲染 P50/P99
 
-1. 绝不吞键 —— 引擎出错/panic/超时时按键原样交还应用。
-2. 绝不卡输入 —— 配置、词库加载、磁盘写入、日志都不进热路径。
-3. 延迟预算（输入法自身处理时间）：引擎单次按键 P50 < 0.5ms、P99 < 2ms；
-   收到按键 → 提交 preedit P99 < 5ms；连打 ≥ 15 键/秒 1 分钟不丢键不乱序。
-4. 看 P99/P999，不看平均值。
+# 3) 真机：在 sway/Hyprland 会话里
+cargo run -p ime-frontend-wayland -- --dict build/zh-rime-ice.ridx
+# 或用 systemd unit / tarball 安装（见 docs/install.md）
+
+# 4) 无头 sway 端到端（不需要桌面会话）
+scripts/e2e-sway.sh
+scripts/e2e-chrome.sh   # Chromium/Wayland text-input-v3，需要 google-chrome + node
+scripts/e2e-mouse.sh    # 虚拟指针注入：悬停/点击/滚轮翻页
+```
+
+## 主题与配置
+
+默认 `assets/themes/theme.toml`，装到系统中后读
+`/usr/share/rustime/theme.toml`；用户覆盖写
+`~/.config/rustime/theme.toml`（或 `RUSTIME_CONFIG`）。
+改完保存即热重载；`ui.color_scheme = "auto"` 跟随 xdg-desktop-portal。
+完整字段与排障见 [`docs/install.md`](docs/install.md)。
 
 ## 目录结构
 
@@ -39,46 +56,42 @@
 crates/
   ime-core/            引擎接口与实现（不依赖显示/协议/GUI crate）
   ime-dict-tool/       离线词库转换（YAML → mmap 二进制）
-  ime-frontend-wayland/ Wayland 前端
-  ime-frontend-ibus/   IBus 前端
-  ime-ui/              候选窗渲染
-  ime-config/          配置结构与热重载
-  ime-settings/        设置 GUI + 托盘（独立进程）
+  ime-frontend-wayland/ Wayland 前端（input-method-v2 + virtual keyboard）
+  ime-frontend-ibus/   IBus 前端（骨架，GNOME/KDE 用）
+  ime-ui/              主题 token / 布局 / tiny-skia + cosmic-text 渲染
+  ime-preview/         离线预览与渲染基准
+  ime-config/          TOML 配置、portal 配色、热重载
+  ime-settings/        设置进程（当前生成/打开 theme.toml）
   ime-bench/           延迟采集器、基准与红线门禁
-docs/phase-N.md        每阶段的决策与已知问题
-bench-results/         基准基线与历史报告（debug 档在 baseline/，release 档在 baseline-release/）
+assets/                字体、SVG 图标、默认主题
+packaging/             systemd unit、安装/卸载、PKGBUILD、deb
+docs/                  phase-1..9 决策记录、安装、测试报告、预览截图
 scripts/ci.sh          本地 CI：架构守卫 + fmt + clippy + test + 基准 + 红线
+scripts/package.sh     打 tarball / .deb / .pkg.tar.zst
+scripts/e2e-sway.sh    无头 sway 端到端（foot）
+scripts/e2e-chrome.sh  Chromium/Wayland text-input-v3 端到端
+scripts/e2e-mouse.sh   虚拟指针：悬停/点击/滚轮翻页
 ```
 
-## 开发
+## 体验红线
 
-```sh
-rustup component add rustfmt clippy   # 一次即可
-bash scripts/ci.sh                    # 全部门禁（含 criterion 微基准）
-bash scripts/ci.sh --quick            # 跳过 criterion，只跑延迟红线
-```
+任何阶段都不得违反（详见总 Spec 0.2）：
 
-单独使用基准工具：
+1. 绝不吞键 —— 引擎出错/panic/超时时按键原样交还应用。
+2. 绝不卡输入 —— 配置、词库加载、磁盘写入、日志都不进热路径。
+3. 延迟预算：引擎单次按键 P50 < 0.5ms、P99 < 2ms；收到按键 → 提交 preedit P99 < 5ms；
+   连打 ≥ 15 键/秒 1 分钟不丢键不乱序。
+4. 看 P99/P999，不看平均值。
 
-```sh
-cargo run -p ime-bench -- list
-cargo run -p ime-bench -- run --scenario placeholder_engine_key
-cargo run -p ime-bench -- gate                  # 与 bench-results/baseline 比对（debug 档）
-cargo run --release -p ime-bench -- gate \
-  --current bench-results/current-release --baseline bench-results/baseline-release
-                                               # release 档；两档基线分开存，跨档比大小没有意义
-cargo run -p ime-bench -- promote               # 认可当前结果为新基线
-# 人为注入 3ms 延迟，验证红线会真的让 CI 失败：
-cargo run -p ime-bench -- run --inject-sleep-us 3000 --out bench-results/verification/injected
-cargo run -p ime-bench -- gate --current bench-results/verification/injected
-```
+前端重构后的实测数据（渲染、端到端、内存、E2E）见
+[`docs/test-report.md`](docs/test-report.md)。
 
 ## 许可证与致谢
 
 - 本项目整体以 **GPL-3.0-only** 发布，见 [`LICENSE`](LICENSE) 与
   [`LICENSE_DECISION.md`](LICENSE_DECISION.md)。
-- 内置词库来自 [rime-ice](https://github.com/iDvel/rime-ice)（GPL-3.0），
-  随软件一并打包。感谢 rime-ice 项目及其所有贡献者；
-  感谢 RIME / 佛振 设计的 rime 词库格式与工程实践。
-  致谢文本也编进了程序里：`crates/ime-settings/src/lib.rs` 的 `ACKNOWLEDGEMENTS`，
-  阶段 8 的设置界面「关于」页会显示它。
+- 内置词库来自 [rime-ice](https://github.com/iDvel/rime-ice)（GPL-3.0），随软件一并打包。
+  感谢 iDvel 及所有贡献者；感谢 RIME / 佛振 设计的词库格式与工程实践。
+- 中文随包字体为 Noto Sans CJK（= Source Han Sans 同源字形），拉丁为 JetBrains Mono，
+  均为 SIL OFL 1.1；许可全文随包放在 `assets/fonts/` 与安装目录
+  `/usr/share/licenses/rustime/`。

@@ -9,8 +9,8 @@
 
 use ime_config::CONFIG_VERSION;
 
-/// 设置进程写入的配置文件名（位于 `$XDG_CONFIG_HOME/rust-ime/`）。
-pub const CONFIG_FILE_NAME: &str = "config.toml";
+/// 设置进程写入的配置文件名（位于 `$XDG_CONFIG_HOME/rustime/`）。
+pub const CONFIG_FILE_NAME: &str = "theme.toml";
 
 /// 内置词库的来源与致谢文本。
 ///

@@ -1,0 +1,18 @@
+[package]
+name = "ime-preview"
+description = "候选窗离线预览：不接输入法，直接渲染 mock 数据出 PNG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ime-config = { path = "../ime-config" }
+ime-core = { path = "../ime-core" }
+ime-ui = { path = "../ime-ui" }
+# 预览程序自己建画布、自己写 PNG，所以直接依赖渲染库（版本与 ime-ui 保持一致）。
+tiny-skia = "0.12.0"
+
+[lints]
+workspace = true

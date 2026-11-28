@@ -33,7 +33,7 @@ use crate::candidate::{
     Candidate, CandidateKind, CandidatePage, MAX_CANDIDATES_PER_PAGE, MAX_CANDIDATE_BYTES,
 };
 use crate::dict::Dict;
-use crate::engine::ImeEngine;
+use crate::engine::{ImeEngine, InputMode};
 use crate::fuzzy::FuzzyTable;
 use crate::input::{Arrow, BareModifier, Key, KeyEvent};
 use crate::lattice::{Lattice, MAX_EDGES_PER_POS, MAX_INPUT_BYTES};
@@ -71,6 +71,8 @@ pub struct EngineConfig {
     pub search: SearchParams,
     /// 代价模型参数（切分点代价等）。
     pub score: Score,
+    /// 组合中按标点时，先把当前高亮候选上屏再跟标点（Spec §3.1）。
+    pub punctuation_commits_candidate: bool,
 }
 
 impl Default for EngineConfig {
@@ -79,6 +81,7 @@ impl Default for EngineConfig {
             page_size: DEFAULT_PAGE_SIZE,
             search: SearchParams::default(),
             score: Score::default(),
+            punctuation_commits_candidate: true,
         }
     }
 }
@@ -352,6 +355,14 @@ impl ImeEngine for PinyinEngine<'_> {
         self.page = 0;
         self.selected = 0;
     }
+
+    fn mode(&self) -> InputMode {
+        if self.chinese_mode {
+            InputMode::Chinese
+        } else {
+            InputMode::English
+        }
+    }
 }
 
 impl PinyinEngine<'_> {
@@ -371,6 +382,7 @@ impl PinyinEngine<'_> {
         }
         // 只有这里之后的分支才算"引擎真的处理了这个键"。
         self.shift_alone = false;
+        let composing = !self.input.is_empty();
         match ev.key {
             Key::Letter(c) => self.push_letter(c),
             Key::Symbol('\'') => self.on_apostrophe(),
@@ -379,14 +391,17 @@ impl PinyinEngine<'_> {
             Key::Enter => self.on_enter(),
             Key::Escape => self.on_escape(),
             Key::Backspace => self.on_backspace(),
-            Key::Symbol('-') => self.on_page(-1),
-            Key::Symbol('=') => self.on_page(1),
             Key::PageUp => self.on_page(-1),
             Key::PageDown => self.on_page(1),
-            // 方向键移动高亮（决策 D28=A：高亮态归引擎）。左右沿横排条走，上下同义，
-            // 因为参考图的候选窗是一排，纵向移动没有对应物。
-            Key::Arrow(Arrow::Right) | Key::Arrow(Arrow::Down) => self.on_arrow(1),
-            Key::Arrow(Arrow::Left) | Key::Arrow(Arrow::Up) => self.on_arrow(-1),
+            // 左右翻页、上下/Tab 移高亮：Spec 阶段 9 的键位表。
+            Key::Arrow(Arrow::Left) => self.on_page(-1),
+            Key::Arrow(Arrow::Right) => self.on_page(1),
+            Key::Tab => self.on_move(1),
+            Key::Arrow(Arrow::Down) => self.on_move(1),
+            Key::Arrow(Arrow::Up) => self.on_move(-1),
+            // `-`/`,` 上一页、`=`/`.` 下一页：只在组合中生效，否则它们还是标点。
+            Key::Symbol('-') | Key::Symbol(',') if composing => self.on_page(-1),
+            Key::Symbol('=') | Key::Symbol('.') if composing => self.on_page(1),
             Key::Symbol(s) => self.on_punctuation(s),
             _ => EngineOutput::passthrough(),
         }
@@ -441,12 +456,22 @@ impl PinyinEngine<'_> {
         self.composition_output(true)
     }
 
+    /// 数字键选词。
+    ///
+    /// 组合中**一律消费**：超出本页条目但仍在页容量内的数字既不能选词，也绝不能漏到应用里
+    /// （否则用户按 `8` 会往输入框里打一个 `8`）。组合之外才交还应用。
     fn on_digit(&mut self, d: u8) -> EngineOutput {
-        if d == 0 || d as usize > self.page_size() {
+        if self.input.is_empty() {
             return EngineOutput::passthrough();
+        }
+        if d == 0 || d as usize > self.page_size() {
+            return self.composition_output(true);
         }
         let idx =
             usize::try_from(self.page).expect("u32→usize") * self.page_size() + usize::from(d) - 1;
+        if idx >= self.pool.len {
+            return self.composition_output(true);
+        }
         self.select(idx)
     }
 
@@ -524,12 +549,14 @@ impl PinyinEngine<'_> {
         self.composition_output(true)
     }
 
-    /// 方向键移动高亮项；跨过页边界时顺带翻页，让高亮始终在**看得见**的那一屏上。
+    /// 方向键/Tab 移动高亮项；跨过页边界时顺带翻页，让高亮始终在**看得见**的那一屏上。
     ///
-    /// 已经在两端时不越界、也不直通给应用：组合中途的方向键是我们的，把它交回去会让
+    /// 走到两端时**循环**（Spec 阶段 9 §3.2："移动高亮（循环）"）。
+    ///
+    /// 已经在两端也不越界、也不直通给应用：组合中途的方向键是我们的，把它交回去会让
     /// 应用的光标乱跳；而 `passthrough` 还会连带把 preedit 清空（契约要求 `consumed==false`
     /// 时 preedit 为空），那才是真的丢用户输入。所以这里是"吃掉但不改状态"。
-    fn on_arrow(&mut self, dir: i32) -> EngineOutput {
+    fn on_move(&mut self, dir: i32) -> EngineOutput {
         if self.pool.len == 0 {
             return EngineOutput::passthrough();
         }
@@ -538,9 +565,15 @@ impl PinyinEngine<'_> {
         let abs = page_start + usize::try_from(self.selected).expect("u32→usize");
         let last = self.pool.len - 1;
         let next = if dir > 0 {
-            abs.saturating_add(1).min(last)
+            if abs >= last {
+                0
+            } else {
+                abs + 1
+            }
+        } else if abs == 0 {
+            last
         } else {
-            abs.saturating_sub(1)
+            abs - 1
         };
         if next == abs {
             return self.composition_output(true);
@@ -567,7 +600,50 @@ impl PinyinEngine<'_> {
             '\'' => self.take_single_quote(),
             _ => return EngineOutput::passthrough(),
         };
+        if self.cfg.punctuation_commits_candidate && !self.input.is_empty() {
+            return self.commit_candidate_then(full);
+        }
         self.commit_char(full)
+    }
+
+    /// 组合中按标点：先上屏候选，再把标点接在**同一条 commit** 里
+    /// （阶段 6 §5 的一键一条 commit 仍然成立），组合随之清空。
+    ///
+    /// 候选必须覆盖整个组合串才上屏；只剩前缀的候选不能拿来提交，
+    /// 否则剩下的拼音会被静默吞掉 —— 这时退回原始拼音，和 Enter 同一口径。
+    fn commit_candidate_then(&mut self, punct: char) -> EngineOutput {
+        let text = self
+            .punctuation_candidate()
+            .map_or_else(|| self.input.as_str().to_owned(), |s| s.to_owned());
+        self.reset();
+        let mut commit = text;
+        commit.push(punct);
+        EngineOutput {
+            consumed: true,
+            preedit: Preedit::EMPTY,
+            candidates: CandidatePage::EMPTY,
+            commit: Some(commit),
+        }
+    }
+
+    /// 标点前要上屏的候选：高亮项覆盖整个组合串就用它，否则用整句最优；都没有返回 `None`。
+    fn punctuation_candidate(&self) -> Option<&str> {
+        if self.pool.len == 0 {
+            return None;
+        }
+        let size = self.page_size();
+        let abs = usize::try_from(self.page).expect("u32→usize") * size
+            + usize::try_from(self.selected).expect("u32→usize");
+        let abs = abs.min(self.pool.len - 1);
+        let covers_all =
+            |span: u32| usize::try_from(span).unwrap_or(usize::MAX) >= self.input.len();
+        if covers_all(self.pool.spans[abs]) {
+            return Some(self.pool.items[abs].text.as_str());
+        }
+        if covers_all(self.pool.spans[0]) {
+            return Some(self.pool.items[0].text.as_str());
+        }
+        None
     }
 
     fn take_double_quote(&mut self) -> char {
@@ -582,10 +658,11 @@ impl PinyinEngine<'_> {
         c
     }
 
-    /// 提交一个字符；组合串保持原样（一次按键只能有一次 commit，见阶段 6 第 5 条）。
+    /// 只提交一个字符、组合串保持原样。
+    ///
+    /// 这只剩两条路径：组合之外打标点，或 `ui.punctuation_commits_candidate = false`。
+    /// 默认路径见 [`Self::commit_candidate_then`]。
     fn commit_char(&mut self, c: char) -> EngineOutput {
-        // 「先上屏标点、组合继续」还是「标点前先把组合一起提交」？
-        // 后者需要一次按键产生两次 commit（阶段 6 §5 禁止），所以保留组合。
         let mut out = self.composition_output(true);
         out.commit = Some(c.to_string());
         out

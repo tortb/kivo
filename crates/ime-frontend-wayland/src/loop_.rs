@@ -17,25 +17,36 @@
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Error as LoopError, EventLoop, Interest, Mode, PostAction};
+use ime_config::{Action, Config, Loaded, SystemScheme, Watcher};
 use ime_core::dict::Dict;
 use ime_core::engine_impl::PinyinEngine;
 use ime_core::prefix::KeyPrefixes;
+use ime_core::{BareModifier, Key, Modifiers};
+use ime_ui::{Hit, Rect};
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_keyboard::{KeyState, KeymapFormat};
+use wayland_client::protocol::wl_output::{self, WlOutput};
+use wayland_client::protocol::wl_pointer::WlPointer;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{
     ConnectError, Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
+    self, WpFractionalScaleV1,
+};
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use crate::keysyms::{Keyboard, KeymapError};
 use crate::proto::input_method_v2::client::zwp_input_method_keyboard_grab_v2::{
@@ -52,7 +63,6 @@ use crate::proto::text_input_v3::client::zwp_text_input_v3::ContentHint;
 use crate::proto::virtual_keyboard::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use crate::proto::virtual_keyboard::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 use crate::state::{CompositorEvent, ImState, KeyInput, Request};
-
 /// 引擎别名：词库活进程的整个生命周期，所以是 `'static`。
 pub type Engine = PinyinEngine<'static>;
 /// 状态机别名。
@@ -97,7 +107,21 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Connect(e) => write!(f, "连不上 Wayland 合成器: {e}"),
+            Self::Connect(e) => {
+                write!(f, "连不上 Wayland 合成器: {e}")?;
+                // 只有 DISPLAY 没有 WAYLAND_DISPLAY，基本就是 X11 会话：本版本没有 X11
+                // 前端，重试也不会变成支持，直接把出路写在同一句报错里。
+                if std::env::var_os("WAYLAND_DISPLAY").is_none()
+                    && std::env::var_os("DISPLAY").is_some()
+                {
+                    write!(
+                        f,
+                        "\n当前会话只有 DISPLAY（X11）：本版本没有 X11/XIM 前端，\
+                         请改用 Wayland 会话，或等 IBus 前端。"
+                    )?;
+                }
+                Ok(())
+            }
             Self::NoSeat => write!(f, "会话里没有 wl_seat global"),
             Self::NoInputMethodManager => write!(
                 f,
@@ -160,6 +184,25 @@ fn due(now_ms: u32, next_ms: u32) -> bool {
     now_ms.wrapping_sub(next_ms) < (1 << 31)
 }
 
+/// 一个 `wl_output` 的几何信息（用于整数缩放与 80% 屏宽上限）。
+#[derive(Clone)]
+struct OutputInfo {
+    output: WlOutput,
+    scale: i32,
+    width: i32,
+    height: i32,
+}
+
+/// 屏幕逻辑宽度 × 0.8 与主题上限取小；`mode_w == 0` 表示还没收到 mode。
+fn screen_capped_max_w(base: f32, min: f32, mode_w: i32, scale: f32) -> f32 {
+    if mode_w <= 0 || !scale.is_finite() || scale <= 0.0 {
+        return base;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let logical = mode_w as f32 / scale;
+    (base.min(logical * 0.8)).max(min)
+}
+
 /// 循环的可变状态：状态机 + 手上握着的协议对象。
 pub struct Frontend {
     machine: Machine,
@@ -187,8 +230,65 @@ pub struct Frontend {
     last_frame: Option<tiny_skia::Pixmap>,
     /// 队列句柄：建缓冲、建 surface 都要它，存在这里省得每个回调都往下传。
     qh: QueueHandle<Self>,
-    /// 字体系统与字形缓存：跨帧活着，命中率才有效果。
-    render_ctx: ime_ui::render::RenderCtx,
+    /// 视图层：字体、图标、阴影与排版缓存都跨帧活着。
+    renderer: ime_ui::Renderer,
+    /// 当前主题（会话内不变，配置热重载/系统配色变化时换一份）。
+    theme: ime_ui::Theme,
+    /// 配置（键位、每页条数、字体、动效、透明度）。
+    config: Config,
+    /// 配置文件 mtime 轮询。
+    watcher: Watcher,
+    /// 系统配色偏好（portal，无 portal 时为未知）。
+    scheme: SystemScheme,
+    /// 上一次采用的系统偏好，用来判断"系统换深/浅色了"。
+    last_system_dark: Option<bool>,
+    /// 自定义图标目录（随包或用户覆盖）。
+    icons_dir: Option<PathBuf>,
+    /// `wp_viewporter`：把物理像素缓冲缩放到逻辑尺寸（分数缩放必需）。
+    viewporter: Option<WpViewporter>,
+    /// 候选窗 surface 的 viewport。
+    viewport: Option<WpViewport>,
+    /// `wp_fractional_scale_manager_v1`：合成器告诉我们应该按 1.25/1.5 画。
+    fractional_manager: Option<WpFractionalScaleManagerV1>,
+    /// 候选窗 surface 的 fractional-scale 对象。
+    fractional: Option<WpFractionalScaleV1>,
+    /// 已知输出及其整数缩放/模式尺寸。
+    outputs: Vec<OutputInfo>,
+    /// 候选窗当前落在哪个输出上（`surface.enter` 事件）。
+    surface_output: Option<WlOutput>,
+    /// 合成器建议的分数倍率（120 分之一单位换算后）；`None` = 只能用整数输出缩放。
+    last_fractional: Option<f32>,
+    /// 主题里配置的最大宽度（屏幕 80% 上限在它下面再夹一次）。
+    base_max_w: f32,
+    /// 缩放倍率（合成器给的是 120 分之一单位；无分数缩放时回退输出整数倍）。
+    scale: f32,
+    /// `wl_pointer`：鼠标点击/滚轮（键盘焦点仍然在应用那边）。
+    pointer: Option<WlPointer>,
+    /// 指针最近一次在候选窗里的位置（表面逻辑坐标）。
+    pointer_pos: (f64, f64),
+    /// 当前悬停的候选项（用于 hover 高亮）。
+    hovered: Option<usize>,
+    /// 上一帧的布局：命中测试直接用它，避免重排一遍。
+    last_layout: Option<ime_ui::Layout>,
+    /// 本次出现的起点（`None` = 不在淡入）。
+    appear_start: Option<Instant>,
+    /// 高亮滑移的起点矩形与起始时刻。
+    highlight_from: Option<Rect>,
+    highlight_start: Option<Instant>,
+    /// 上一帧的选中项与页码（判断"高亮是不是移动了"）。
+    last_selected: Option<usize>,
+    last_page: Option<u32>,
+    /// 淡出：保留最后一张完整帧作为底图。
+    fade_out: Option<(tiny_skia::Pixmap, Instant)>,
+    /// 连续慢帧后自动关闭动效（低性能环境）。
+    motion_disabled: bool,
+    slow_frames: u8,
+    /// 有没有未提交的重绘。合并渲染的开关：一个事件循环轮次内只画一次。
+    dirty: bool,
+    /// 候选窗当前是否挂在屏上（unmap 时置 false，避免重复 attach(None)）。
+    popup_visible: bool,
+    /// 上一帧的耗时（微秒），`RUST_IME_TRACE=1` 时打到 stderr。
+    last_frame_us: u64,
     /// keymap 原文的 fd + 长度：`virtual-keyboard` 明写"发 `key` 之前必须先 `keymap`"，
     /// 而那个 fd 已经被我们读成字符串了，所以留一份 `File`（`as_fd()` 可借）+ size。
     keymap_file: Option<(File, u32)>,
@@ -198,21 +298,64 @@ pub struct Frontend {
 }
 
 impl Frontend {
-    fn new(registry: WlRegistry, engine: Engine, qh: &QueueHandle<Self>) -> Self {
+    fn new(
+        registry: WlRegistry,
+        engine: Engine,
+        config: Config,
+        scheme: SystemScheme,
+        qh: &QueueHandle<Self>,
+    ) -> Self {
+        let theme = config.resolve_theme(scheme.prefers_dark());
+        let base_max_w = theme.geometry.max_w;
+        let icons_dir = icons_dir();
+        let mut renderer = ime_ui::Renderer::new(
+            &theme,
+            // 随包的拉丁字体（数字/拼音/箭头用它）。
+            latin_font_dir().as_deref(),
+            icons_dir.as_deref(),
+        );
+        // 中文：优先随包的 Noto Sans CJK（= 思源同源字形），干净系统上也能正常出字。
+        if let Some(dir) = cjk_font_dir() {
+            renderer.text.load_font_dir(&dir);
+        }
+        // 启动时预热：把首帧的字体/字形/图标/阴影成本放在这里，用户第一次打字不卡。
+        renderer.prewarm(&theme, 1.0);
         Self {
             machine: ImState::new(engine),
             keyboard: None,
             registry,
             qh: qh.clone(),
-            render_ctx: {
-                // 随包的拉丁字体（数字/拼音注释/翻页箭头用它，中文走系统里的思源同源字形）。
-                let mut ctx = ime_ui::render::RenderCtx::new();
-                ctx.load_bundled_latin(std::path::Path::new(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../assets/fonts/JetBrainsMono-2.304/fonts/ttf"
-                )));
-                ctx
-            },
+            renderer,
+            theme,
+            config,
+            watcher: Watcher::new(),
+            last_system_dark: scheme.prefers_dark(),
+            scheme,
+            icons_dir,
+            viewporter: None,
+            viewport: None,
+            fractional_manager: None,
+            fractional: None,
+            outputs: Vec::new(),
+            surface_output: None,
+            last_fractional: None,
+            base_max_w,
+            scale: 1.0,
+            pointer: None,
+            pointer_pos: (0.0, 0.0),
+            hovered: None,
+            last_layout: None,
+            appear_start: None,
+            highlight_from: None,
+            highlight_start: None,
+            last_selected: None,
+            last_page: None,
+            fade_out: None,
+            motion_disabled: false,
+            slow_frames: 0,
+            dirty: true,
+            popup_visible: false,
+            last_frame_us: 0,
             seat: None,
             manager: None,
             vkbd_manager: None,
@@ -293,8 +436,9 @@ impl Frontend {
                 }
             }
         }
-        let qh = self.qh.clone();
-        self.redraw(&qh);
+        // 注意：这里**不再同步重绘**。渲染推到事件循环的批末（`paint`），
+        // 这样一轮里来十个按键也只画最后一帧（Spec 阶段 9 §3.3）。
+        self.dirty = true;
     }
 
     /// 合成器事件 → 状态机 → 协议请求。
@@ -304,7 +448,7 @@ impl Frontend {
         self.track_repeat();
     }
 
-    /// 按键进来：翻译层先出面，状态机做决定，请求写回协议。
+    /// 按键进来：翻译层先出面，配置层的翻页/选词重映射再做，状态机做决定，请求写回协议。
     fn on_key(&mut self, time: u32, raw: u32, pressed: bool) {
         self.clock.observe(time);
         let Some(keyboard) = &mut self.keyboard else {
@@ -312,9 +456,155 @@ impl Frontend {
             return;
         };
         let input: KeyInput = keyboard.apply_key(raw, pressed, time);
+        let input = self.remap_configured(input);
         let reqs = self.machine.on_key(input);
+        if std::env::var_os("RUST_IME_TRACE").is_some() {
+            eprintln!(
+                "key {:?} pressed={} raw={} reqs={} preedit={:?}",
+                input.key,
+                input.pressed,
+                input.raw,
+                reqs.len(),
+                self.machine.preedit()
+            );
+        }
         self.send(&reqs);
         self.track_repeat();
+    }
+
+    /// 把配置里的翻页/选词键翻译成引擎认识的语义键。
+    ///
+    /// 只在组合中生效：没在打字时 `-`/`,` 必须原样进应用。
+    fn remap_configured(&self, mut input: KeyInput) -> KeyInput {
+        let Some(key) = input.key else {
+            return input;
+        };
+        if input.mods.has_action_modifier() || self.machine.preedit().is_empty() {
+            return input;
+        }
+        let Some(action) = self.config.keys.action(key, true) else {
+            return input;
+        };
+        input.key = Some(match action {
+            Action::NextPage => Key::PageDown,
+            Action::PrevPage => Key::PageUp,
+            Action::Select(2) => Key::Digit(2),
+            Action::Select(3) => Key::Digit(3),
+            Action::Select(_) => return input,
+        });
+        input
+    }
+
+    // ---- 鼠标：指针事件只做"命中 + 合成按键"，绝不碰键盘焦点 ----
+
+    fn pointer_motion(&mut self, x: f64, y: f64) {
+        self.pointer_pos = (x, y);
+        let Some(layout) = &self.last_layout else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let (px, py) = ((x as f32) * self.scale, (y as f32) * self.scale);
+        let hovered = match layout.hit(px, py) {
+            Some(Hit::Candidate(i)) => Some(i),
+            _ => None,
+        };
+        if hovered != self.hovered {
+            if std::env::var_os("RUST_IME_TRACE").is_some() {
+                eprintln!("hover {hovered:?}");
+            }
+            self.hovered = hovered;
+            self.dirty = true;
+        }
+    }
+
+    fn pointer_leave(&mut self) {
+        if self.hovered.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    fn pointer_click(&mut self) {
+        let Some(layout) = &self.last_layout else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let (px, py) = (
+            (self.pointer_pos.0 as f32) * self.scale,
+            (self.pointer_pos.1 as f32) * self.scale,
+        );
+        let hit = layout.hit(px, py);
+        if std::env::var_os("RUST_IME_TRACE").is_some() {
+            eprintln!("click {hit:?}");
+        }
+        self.pointer_leave();
+        match hit {
+            Some(Hit::Candidate(i)) => {
+                if let Ok(digit) = u8::try_from(i + 1) {
+                    if digit <= 9 {
+                        self.synthetic_key(Key::Digit(digit), true);
+                    }
+                }
+            }
+            Some(Hit::PrevPage) => self.synthetic_key(Key::PageUp, true),
+            Some(Hit::NextPage) => self.synthetic_key(Key::PageDown, true),
+            Some(Hit::Language) => self.toggle_mode_by_shift(),
+            Some(Hit::Keyboard) => self.keyboard_hook(),
+            Some(Hit::Settings) => self.settings_hook(),
+            None => {}
+        }
+    }
+
+    fn pointer_wheel(&mut self, value: f64) {
+        if std::env::var_os("RUST_IME_TRACE").is_some() {
+            eprintln!("wheel {value}");
+        }
+        if value == 0.0 {
+            return;
+        }
+        let key = if value > 0.0 {
+            Key::PageDown
+        } else {
+            Key::PageUp
+        };
+        self.synthetic_key(key, true);
+    }
+
+    /// 不经过物理键盘的一次按键（鼠标点选、滚轮翻页）。
+    fn synthetic_key(&mut self, key: Key, pressed: bool) {
+        let input = KeyInput {
+            time: self.clock.now_ms(),
+            // raw=0 只在引擎不消费时才可能被转发；鼠标路径发出的键在组合中必定被消费。
+            raw: 0,
+            pressed,
+            key: Some(key),
+            mods: Modifiers::NONE,
+        };
+        let reqs = self.machine.on_key(input);
+        self.send(&reqs);
+    }
+
+    fn toggle_mode_by_shift(&mut self) {
+        self.synthetic_key(Key::BareModifier(BareModifier::Shift), true);
+        self.synthetic_key(Key::BareModifier(BareModifier::Shift), false);
+    }
+
+    fn keyboard_hook(&mut self) {
+        let Ok(command) = std::env::var("RUSTIME_KEYBOARD") else {
+            eprintln!(
+                "软键盘：hook 已触发（完整功能不在本次范围，可设 RUSTIME_KEYBOARD 指向键盘程序）"
+            );
+            return;
+        };
+        if let Err(e) = std::process::Command::new(&command).spawn() {
+            eprintln!("软键盘起不来（{command}）: {e}");
+        }
+    }
+
+    fn settings_hook(&mut self) {
+        let command = std::env::var("RUSTIME_SETTINGS").unwrap_or_else(|_| "ime-settings".into());
+        if let Err(e) = std::process::Command::new(&command).spawn() {
+            eprintln!("设置界面起不来（{command}）: {e}");
+        }
     }
 
     /// 状态机说"下一次重复在该时刻"，循环把它变成 poll 超时。
@@ -324,6 +614,11 @@ impl Frontend {
 
     /// 到点就重放一次按住着的键。
     fn tick(&mut self) {
+        self.poll_config();
+        if self.animation_active() {
+            // 动效需要下一帧：16ms 后醒来重画（空闲时不会走到这里）。
+            self.dirty = true;
+        }
         let Some(next) = self.repeat_at else {
             return;
         };
@@ -336,9 +631,140 @@ impl Frontend {
         self.track_repeat();
     }
 
-    /// 循环该睡多久：有重复待办就等到那个点，否则一直等下一个事件。
+    /// 配置/系统配色热重载。每秒最多一次 `stat`，不碰按键路径。
+    pub fn poll_config(&mut self) {
+        if let Some(result) = self.watcher.poll() {
+            match result {
+                Ok(loaded) => self.apply_config(loaded),
+                Err(e) => eprintln!("配置重载失败，继续用上一份: {e}"),
+            }
+        }
+        let system_dark = self.scheme.prefers_dark();
+        if system_dark != self.last_system_dark {
+            self.last_system_dark = system_dark;
+            if self
+                .config
+                .theme
+                .ui
+                .color_scheme
+                .trim()
+                .eq_ignore_ascii_case("auto")
+            {
+                eprintln!(
+                    "系统配色变为 {}，切换主题",
+                    if system_dark == Some(true) {
+                        "深色"
+                    } else {
+                        "浅色"
+                    }
+                );
+                self.refresh_theme();
+            }
+        }
+    }
+
+    fn apply_config(&mut self, loaded: Loaded) {
+        let old_page = self.config.page_size();
+        let old_punct = self.config.theme.ui.punctuation_commits_candidate;
+        let source = loaded.source.describe();
+        self.config = loaded.config;
+        if self.config.page_size() != old_page {
+            eprintln!("配置: items_per_page 改了；引擎页容量在启动时固定，重启 ime-frontend-wayland 后生效");
+        }
+        if self.config.theme.ui.punctuation_commits_candidate != old_punct {
+            eprintln!(
+                "配置: ui.punctuation_commits_candidate 改了；引擎在启动时装配，重启 ime-frontend-wayland 后生效"
+            );
+        }
+        for warning in &loaded.warnings {
+            eprintln!("配置: {warning}");
+        }
+        eprintln!("配置已重载: {source}");
+        self.refresh_theme();
+    }
+
+    fn refresh_theme(&mut self) {
+        let theme = self.config.resolve_theme(self.last_system_dark);
+        if theme != self.theme {
+            if std::env::var_os("RUST_IME_TRACE").is_some() {
+                eprintln!("主题切换: {} → {}", self.theme.name, theme.name);
+            }
+            self.base_max_w = theme.geometry.max_w;
+            self.theme = theme;
+            self.renderer
+                .reconfigure(&self.theme, self.icons_dir.as_deref());
+            // 换主题会清缓存；在热重载路径上付掉冷启动，下一次按键直接用热的。
+            self.renderer.prewarm(&self.theme, self.scale);
+            self.last_frame = None;
+        }
+        if !self.motion_on() {
+            self.appear_start = None;
+            self.highlight_from = None;
+            self.highlight_start = None;
+            self.fade_out = None;
+        }
+        self.apply_output_geometry();
+        self.dirty = true;
+    }
+
+    /// 根据候选窗当前所在输出重算缩放与 80% 屏宽上限。
+    fn apply_output_geometry(&mut self) {
+        let Some(current) = self.surface_output.as_ref() else {
+            self.theme.geometry.max_w = self.base_max_w;
+            return;
+        };
+        let Some(info) = self.outputs.iter().find(|i| &i.output == current).cloned() else {
+            return;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let output_scale = info.scale.max(1) as f32;
+        let effective = match self.last_fractional {
+            Some(f) if self.viewport.is_some() => f,
+            Some(f) => f.round().max(1.0),
+            None => output_scale,
+        }
+        .clamp(1.0, 4.0);
+        let mut changed = false;
+        if (effective - self.scale).abs() > 0.001 {
+            self.scale = effective;
+            self.renderer.prewarm(&self.theme, self.scale);
+            changed = true;
+        }
+        let capped = screen_capped_max_w(
+            self.base_max_w,
+            self.theme.geometry.min_w,
+            info.width,
+            self.scale,
+        );
+        if (capped - self.theme.geometry.max_w).abs() > 0.5 {
+            self.theme.geometry.max_w = capped;
+            changed = true;
+        }
+        if changed {
+            self.last_frame = None;
+            self.dirty = true;
+            if std::env::var_os("RUST_IME_TRACE").is_some() {
+                eprintln!(
+                    "输出几何: {}×{} @{}× → scale {:.3}, max_w {:.0}",
+                    info.width, info.height, info.scale, self.scale, self.theme.geometry.max_w
+                );
+            }
+        }
+    }
+
+    /// 循环该睡多久：有动效/重复待办就等到下一帧，否则每秒醒一次检查配置/系统配色。
     fn poll_timeout(&self) -> Option<Duration> {
-        self.repeat_at.map(|next| self.clock.wait_for(next))
+        const CONFIG_TICK: Duration = Duration::from_secs(1);
+        const ANIM_TICK: Duration = Duration::from_millis(16);
+        let base = if self.animation_active() {
+            ANIM_TICK
+        } else {
+            CONFIG_TICK
+        };
+        match self.repeat_at {
+            Some(next) => Some(self.clock.wait_for(next).min(base)),
+            None => Some(base),
+        }
     }
 
     /// 收 `keymap` 事件：fd 读成文本给翻译层，同一份 fd 留着给 virtual keyboard 复述。
@@ -390,6 +816,29 @@ impl Frontend {
             }
             "wl_shm" => {
                 self.shm = Some(registry.bind::<WlShm, (), _>(name, version, qh, ()));
+            }
+            "wp_viewporter" => {
+                self.viewporter =
+                    Some(registry.bind::<WpViewporter, (), _>(name, version.min(1), qh, ()));
+            }
+            "wp_fractional_scale_manager_v1" => {
+                self.fractional_manager = Some(registry.bind::<WpFractionalScaleManagerV1, (), _>(
+                    name,
+                    version.min(1),
+                    qh,
+                    (),
+                ));
+            }
+            "wl_output" => {
+                let output = registry.bind::<WlOutput, (), _>(name, version.min(4), qh, ());
+                if !self.outputs.iter().any(|o| o.output == output) {
+                    self.outputs.push(OutputInfo {
+                        output,
+                        scale: 1,
+                        width: 0,
+                        height: 0,
+                    });
+                }
             }
             "zwp_input_method_manager_v2" => {
                 self.manager =
@@ -478,7 +927,12 @@ impl Dispatch<ZwpInputMethodV2, ()> for Frontend {
                     state.ensure_popup(qh);
                 }
             }
-            E::Deactivate => state.feed(CompositorEvent::Deactivate),
+            E::Deactivate => {
+                if std::env::var_os("RUST_IME_TRACE").is_some() {
+                    eprintln!("compositor deactivate");
+                }
+                state.feed(CompositorEvent::Deactivate);
+            }
             E::Done => state.feed(CompositorEvent::Done),
             E::Unavailable => state.feed(CompositorEvent::Unavailable),
             E::SurroundingText {
@@ -565,7 +1019,15 @@ impl Dispatch<ZwpInputPopupSurfaceV2, ()> for Frontend {
                 y,
                 width,
                 height,
-            } => state.popup_rect = (x, y, width, height),
+            } => {
+                let rect = (x, y, width, height);
+                if state.popup_rect != rect {
+                    state.popup_rect = rect;
+                    if std::env::var_os("RUST_IME_TRACE").is_some() {
+                        eprintln!("popup_rect: {x} {y} {width} {height}");
+                    }
+                }
+            }
         }
     }
 }
@@ -592,13 +1054,185 @@ use wayland_client::protocol::wl_shm_pool::WlShmPool;
 
 ignore_events!(
     WlShmPool,
-    WlSeat,
     WlCompositor,
-    WlSurface,
     ZwpInputMethodManagerV2,
     ZwpVirtualKeyboardManagerV1,
-    ZwpVirtualKeyboardV1
+    ZwpVirtualKeyboardV1,
+    WpViewporter,
+    WpViewport,
+    WpFractionalScaleManagerV1
 );
+
+impl Dispatch<WlOutput, ()> for Frontend {
+    fn event(
+        state: &mut Self,
+        output: &WlOutput,
+        event: <WlOutput as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
+                if let Some(info) = state.outputs.iter_mut().find(|i| &i.output == output) {
+                    info.width = width;
+                    info.height = height;
+                }
+                if state.surface_output.as_ref() == Some(output) {
+                    state.apply_output_geometry();
+                }
+            }
+            wl_output::Event::Scale { factor } => {
+                if let Some(info) = state.outputs.iter_mut().find(|i| &i.output == output) {
+                    info.scale = factor.max(1);
+                }
+                if state.surface_output.as_ref() == Some(output) {
+                    state.apply_output_geometry();
+                }
+            }
+            wl_output::Event::Done if state.surface_output.as_ref() == Some(output) => {
+                state.apply_output_geometry();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSurface, ()> for Frontend {
+    fn event(
+        state: &mut Self,
+        _surface: &WlSurface,
+        event: <WlSurface as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wayland_client::protocol::wl_surface::Event::Enter { output, .. } => {
+                state.surface_output = Some(output);
+                if std::env::var_os("RUST_IME_TRACE").is_some() {
+                    eprintln!("候选窗进入输出");
+                }
+                state.apply_output_geometry();
+            }
+            wayland_client::protocol::wl_surface::Event::Leave { output, .. }
+                if state.surface_output.as_ref() == Some(&output) =>
+            {
+                state.surface_output = None;
+                if std::env::var_os("RUST_IME_TRACE").is_some() {
+                    eprintln!("候选窗离开输出");
+                }
+                state.apply_output_geometry();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for Frontend {
+    fn event(
+        state: &mut Self,
+        seat: &WlSeat,
+        event: <WlSeat as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            if caps.contains(wl_seat::Capability::Pointer) {
+                if state.pointer.is_none() {
+                    state.pointer = Some(seat.get_pointer(qh, ()));
+                    if std::env::var_os("RUST_IME_TRACE").is_some() {
+                        eprintln!("指针能力: 有");
+                    }
+                }
+            } else {
+                if state.pointer.take().is_some() && std::env::var_os("RUST_IME_TRACE").is_some() {
+                    eprintln!("指针能力: 无");
+                }
+                state.pointer = None;
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Frontend {
+    fn event(
+        state: &mut Self,
+        _pointer: &WlPointer,
+        event: <WlPointer as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::wl_pointer::{Axis, ButtonState, Event as P};
+        match event {
+            P::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                if state.surface.as_ref() == Some(&surface) {
+                    state.pointer_motion(surface_x, surface_y);
+                }
+            }
+            P::Leave { .. } => state.pointer_leave(),
+            P::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => state.pointer_motion(surface_x, surface_y),
+            P::Button {
+                button: 0x110,
+                state: WEnum::Value(ButtonState::Pressed),
+                ..
+            } => state.pointer_click(),
+            P::Axis {
+                axis: WEnum::Value(Axis::VerticalScroll),
+                value,
+                ..
+            } => state.pointer_wheel(value),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for Frontend {
+    fn event(
+        state: &mut Self,
+        _proxy: &WpFractionalScaleV1,
+        event: <WpFractionalScaleV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            #[allow(clippy::cast_precision_loss)]
+            let suggested = scale as f32 / 120.0;
+            state.last_fractional = Some(suggested);
+            state.apply_output_geometry();
+            eprintln!(
+                "分数缩放: 合成器建议 {:.3}×，按 {:.3}× 渲染{}",
+                suggested,
+                state.scale,
+                if state.viewport.is_some() {
+                    ""
+                } else {
+                    "（无 wp_viewporter，已取整）"
+                }
+            );
+        }
+    }
+}
 
 impl Frontend {
     /// 用 `wl_compositor` 造 surface 并包成 input popup（候选窗的落点）。
@@ -608,45 +1242,136 @@ impl Frontend {
         };
         let surface = compositor.create_surface(qh, ());
         self.popup = Some(im.get_input_popup_surface(&surface, qh, ()));
+        // 分数缩放：viewport 负责"物理像素缓冲 → 逻辑尺寸"，fractional-scale 负责"逻辑 → 建议倍率"。
+        // 两个都缺就按 1× 画（合成器会自己缩放，可能糊，但不会错位）。
+        if let Some(viewporter) = &self.viewporter {
+            self.viewport = Some(viewporter.get_viewport(&surface, qh, ()));
+        }
+        if let Some(manager) = &self.fractional_manager {
+            self.fractional = Some(manager.get_fractional_scale(&surface, qh, ()));
+        }
         self.surface = Some(surface);
     }
 
-    /// 重画候选窗：状态机 → `ime_ui` 渲染 → `wl_shm` → `attach`/`damage`/`commit`。
+    /// 标记需要重绘。真正的绘制在[`Self::paint`] 里做，由事件循环在批末调一次。
+    pub fn request_paint(&mut self) {
+        self.dirty = true;
+    }
+
+    /// 如果这一轮有变化就画一帧。
     ///
-    /// 一次按键只走到这里一次（`send` 的末尾），且**帧内容没变就不提交** ——
-    /// 这就是 Spec"不闪"与"一次按键只提交一次 surface"两条的落点。
+    /// 一个事件循环轮次里可能连着处理好几个按键/协议事件，这里只画**最新状态**一次：
+    /// 过期帧从结构上就被丢弃了（Spec 阶段 9 §3.3）。
+    pub fn paint(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        self.render_frame();
+    }
+
+    /// 上一帧的绘制耗时（微秒）：日志与基准都读它。
+    #[must_use = "查询结果需要被使用"]
+    pub fn last_frame_us(&self) -> u64 {
+        self.last_frame_us
+    }
+
+    /// 重画候选窗：状态机 → `ime_ui` 布局/绘制 → `wl_shm` → `attach`/`damage`/`commit`。
     ///
     /// 没有 popup / 没有 shm / 没有 surface 时直接返回：候选窗画不出来不影响打字
     /// （preedit 走的是 text-input 那条路），所以这里绝不 panic 也不退出。
-    pub fn redraw(&mut self, qh: &QueueHandle<Self>) {
+    fn render_frame(&mut self) {
+        let qh = self.qh.clone();
         // popup 用 "attach(None) + commit" 收起/展开同一个 surface，**不销毁**对象：
-        // 销毁之后要等下一次 `activate` 才会重建，而用户连续打字期间不会再来 activate
-        // —— 这就是"能输入但永远看不见候选窗"的根因。
+        // 销毁之后要等下一次 `activate` 才会重建，而用户连续打字期间不会再来 activate。
         if self.popup.is_none() {
-            self.ensure_popup(qh);
+            self.ensure_popup(&qh);
         }
         let (Some(_popup), Some(shm), Some(surface)) =
             (self.popup.clone(), self.shm.clone(), self.surface.clone())
         else {
             return;
         };
+
         let page = self.machine.candidates();
-        let preedit = self.machine.preedit().to_string();
+        let preedit = self.machine.preedit().to_owned();
+        let committed = if self.config.theme.ui.show_committed {
+            self.machine.committed().to_owned()
+        } else {
+            String::new()
+        };
+        if self.hovered.is_some_and(|i| i >= usize::from(page.len)) {
+            self.hovered = None;
+        }
         // 空组合时收起（unmap），但对象留着，下一次有内容时直接再 attach 上来。
+        // 动效开着就先淡出（≤100ms）：把最后一张完整帧按 alpha 递减再贴几帧。
         if preedit.is_empty() && page.len == 0 {
-            if self.last_frame.take().is_some() {
-                surface.attach(None, 0, 0);
-                surface.commit();
+            if self.fade_out.is_some() {
+                self.paint_fade_frame(&surface, &shm, &qh);
+                return;
+            }
+            if self.popup_visible {
+                if self.motion_on() {
+                    if let Some(base) = self.last_frame.take() {
+                        self.fade_out = Some((base, Instant::now()));
+                        self.paint_fade_frame(&surface, &shm, &qh);
+                        return;
+                    }
+                }
+                self.unmap_popup(&surface);
             }
             return;
         }
-        let req = ime_ui::LayoutRequest {
-            page,
+        // 新内容进来了：取消未完成的淡出（否则旧帧会盖住新候选）。
+        self.fade_out = None;
+
+        let started = Instant::now();
+        let current_selected = (page.len > 0)
+            .then(|| usize::try_from(page.selected).unwrap_or(0))
+            .filter(|i| *i < usize::from(page.len));
+        let previous_layout = self.last_layout.clone();
+        let now = Instant::now();
+
+        // 高亮滑移：只在同一页内、选中项真的变了时启动；翻页/换页不播。
+        if !self.motion_on() {
+            self.highlight_from = None;
+            self.highlight_start = None;
+        } else if self.last_page == Some(page.page_index) && self.last_selected != current_selected
+        {
+            if let (Some(prev), Some(layout)) = (self.last_selected, previous_layout.as_ref()) {
+                if let Some(item) = layout.item(prev) {
+                    self.highlight_from = Some(item.rect);
+                    self.highlight_start = Some(now);
+                }
+            }
+        }
+        if current_selected.is_none() {
+            self.highlight_from = None;
+            self.highlight_start = None;
+        }
+        let highlight_t = self.highlight_progress(now);
+
+        // 出现淡入：只在"从不可见变为可见"时启动一次；输入过程中更新内容不重播。
+        if self.appear_start.is_none() && !self.popup_visible && self.motion_on() {
+            self.appear_start = Some(now);
+        }
+        let opacity = self.appear_opacity(now);
+
+        let snap = ime_ui::Snapshot {
             preedit: &preedit,
-            show_comment: true,
+            committed: &committed,
+            caret_bytes: preedit.len(),
+            mode: self.machine.mode(),
+            page,
+            show_comment: self.config.theme.ui.show_comment,
+            hovered: self.hovered,
         };
-        let style = ime_ui::theme::Style::DARK;
-        let (w, h) = style.canvas(u32::from(page.len));
+        let layout = self.renderer.layout(&snap, &self.theme, self.scale);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (w, h) = (
+            layout.width.ceil().max(1.0) as u32,
+            layout.height.ceil().max(1.0) as u32,
+        );
         let needs_new = self
             .canvas
             .as_ref()
@@ -654,7 +1379,7 @@ impl Frontend {
         if needs_new {
             self.canvas = None;
             self.last_frame = None;
-            match ShmCanvas::new(&shm, qh, w, h) {
+            match ShmCanvas::new(&shm, &qh, w, h) {
                 Ok(canvas) => self.canvas = Some(canvas),
                 Err(e) => {
                     eprintln!("共享内存建不出来，候选窗这次不画: {e}");
@@ -662,14 +1387,40 @@ impl Frontend {
                 }
             }
         }
-        let mut pix = match tiny_skia::Pixmap::new(w, h) {
-            Some(pix) => pix,
-            None => return,
+        let Some(mut pix) = tiny_skia::Pixmap::new(w, h) else {
+            return;
         };
-        ime_ui::render::render_popup(&mut self.render_ctx, &req, &style, &mut pix);
+        // 物理缓冲区按 scale 画；viewport 把它缩回逻辑尺寸（buffer_scale 必须保持 1）。
+        if let Some(viewport) = &self.viewport {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let logical = (
+                (layout.width / self.scale).round().max(1.0) as i32,
+                (layout.height / self.scale).round().max(1.0) as i32,
+            );
+            viewport.set_destination(logical.0, logical.1);
+            surface.set_buffer_scale(1);
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let integer = self.scale.round().max(1.0) as i32;
+            surface.set_buffer_scale(integer);
+        }
+        let motion = ime_ui::render::MotionFrame {
+            opacity,
+            highlight_from: self.highlight_from,
+            highlight_t,
+        };
+        self.renderer
+            .draw_with_motion(&snap, &self.theme, &layout, &mut pix, motion);
         let damage = match row_damage(self.last_frame.as_ref(), &pix) {
             Some(d) => d,
-            None => return,
+            None => {
+                // 内容没变就不提交：这是"不闪"的落点。
+                self.last_frame_us = 0;
+                self.last_layout = Some(layout);
+                self.last_selected = current_selected;
+                self.last_page = Some(page.page_index);
+                return;
+            }
         };
         let painted = self
             .canvas
@@ -677,7 +1428,144 @@ impl Frontend {
             .is_some_and(|c| c.paint(&surface, &pix, damage));
         if painted {
             self.last_frame = Some(pix);
+            self.popup_visible = true;
+            self.last_layout = Some(layout);
+            self.last_selected = current_selected;
+            self.last_page = Some(page.page_index);
         }
+        self.last_frame_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.note_frame_cost();
+        if std::env::var_os("RUST_IME_TRACE").is_some() {
+            eprintln!(
+                "frame {}×{} {}µs damage={}x{} opacity={:.2}",
+                w, h, self.last_frame_us, damage.w, damage.h, opacity
+            );
+        }
+        if self.animation_active() {
+            self.dirty = true;
+        }
+    }
+
+    fn motion_on(&self) -> bool {
+        self.theme.motion.animations && !self.motion_disabled
+    }
+
+    fn highlight_progress(&mut self, now: Instant) -> f32 {
+        let Some(start) = self.highlight_start else {
+            return 1.0;
+        };
+        let ms = u64::from(self.theme.motion.highlight_ms.min(120));
+        if ms == 0 {
+            self.highlight_from = None;
+            self.highlight_start = None;
+            return 1.0;
+        }
+        let t = now.duration_since(start).as_secs_f32() / (ms as f32 / 1000.0);
+        if t >= 1.0 {
+            self.highlight_from = None;
+            self.highlight_start = None;
+            1.0
+        } else {
+            let inv = 1.0 - t;
+            1.0 - inv * inv * inv
+        }
+    }
+
+    fn appear_opacity(&mut self, now: Instant) -> f32 {
+        let Some(start) = self.appear_start else {
+            return 1.0;
+        };
+        let ms = u64::from(self.theme.motion.appear_ms.min(100));
+        if ms == 0 {
+            self.appear_start = None;
+            return 1.0;
+        }
+        let t = now.duration_since(start).as_secs_f32() / (ms as f32 / 1000.0);
+        if t >= 1.0 {
+            self.appear_start = None;
+            1.0
+        } else {
+            t
+        }
+    }
+
+    fn animation_active(&self) -> bool {
+        self.fade_out.is_some() || self.appear_start.is_some() || self.highlight_start.is_some()
+    }
+
+    fn note_frame_cost(&mut self) {
+        if !self.motion_on() {
+            return;
+        }
+        if self.last_frame_us > 16_000 {
+            self.slow_frames = self.slow_frames.saturating_add(1);
+            if self.slow_frames >= 3 {
+                self.motion_disabled = true;
+                self.appear_start = None;
+                self.highlight_from = None;
+                self.highlight_start = None;
+                eprintln!("连续 3 帧超过 16ms，已自动关闭候选窗动效");
+            }
+        } else {
+            self.slow_frames = 0;
+        }
+    }
+
+    fn unmap_popup(&mut self, surface: &WlSurface) {
+        if std::env::var_os("RUST_IME_TRACE").is_some() {
+            eprintln!("popup unmap");
+        }
+        surface.attach(None, 0, 0);
+        surface.commit();
+        self.popup_visible = false;
+        self.last_frame = None;
+        self.fade_out = None;
+        self.appear_start = None;
+        self.highlight_from = None;
+        self.highlight_start = None;
+        self.last_selected = None;
+        self.last_layout = None;
+    }
+
+    /// 淡出帧：贴一张按时间衰减的最后画面；结束时才 unmap。
+    fn paint_fade_frame(&mut self, surface: &WlSurface, shm: &WlShm, qh: &QueueHandle<Self>) {
+        let Some((base, started)) = &self.fade_out else {
+            return;
+        };
+        let ms = u64::from(self.theme.motion.appear_ms.min(100));
+        let t = if ms == 0 {
+            1.0
+        } else {
+            started.elapsed().as_secs_f32() / (ms as f32 / 1000.0)
+        };
+        if t >= 1.0 {
+            self.unmap_popup(surface);
+            return;
+        }
+        let (w, h) = (base.width(), base.height());
+        let needs_new = self
+            .canvas
+            .as_ref()
+            .is_none_or(|c| !c.fits(w, h) || !surface.is_alive());
+        if needs_new {
+            self.canvas = None;
+            match ShmCanvas::new(shm, qh, w, h) {
+                Ok(canvas) => self.canvas = Some(canvas),
+                Err(_) => {
+                    self.unmap_popup(surface);
+                    return;
+                }
+            }
+        }
+        let mut faded = base.clone();
+        ime_ui::render::apply_alpha(&mut faded, 1.0 - t);
+        if let Some(canvas) = self.canvas.as_mut() {
+            if canvas.paint(surface, &faded, crate::shm::Damage::whole(w, h)) {
+                self.popup_visible = true;
+            }
+        }
+        self.last_frame = None;
+        self.dirty = true;
     }
 }
 
@@ -736,8 +1624,13 @@ impl Dicts {
 
     /// 每次连接新建一个引擎：断线重连之后不该带着上一轮没打完的组合串。
     #[must_use = "查询结果需要被使用"]
-    pub fn engine(&self) -> Engine {
-        let mut engine = PinyinEngine::new(self.dict, self.prefixes);
+    pub fn engine(&self, page_size: usize, punctuation_commits_candidate: bool) -> Engine {
+        let cfg = ime_core::engine_impl::EngineConfig {
+            page_size,
+            punctuation_commits_candidate,
+            ..ime_core::engine_impl::EngineConfig::default()
+        };
+        let mut engine = PinyinEngine::with_config(self.dict, self.prefixes, cfg);
         // 产品默认档（决策 D24）：简拼开着，与 `ime-cli` 那行一致。
         engine.attach_initials(true);
         engine
@@ -785,8 +1678,68 @@ pub fn retry_delay(consecutive_failures: u32) -> Option<Duration> {
     Some(Duration::from_millis(shifted.min(CAP_MS)))
 }
 
+/// 随包图标目录：用户覆盖 → 安装路径 → 开发树。
+fn icons_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("RUSTIME_ICONS") {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let installed = PathBuf::from("/usr/share/rustime/icons");
+    if installed.is_dir() {
+        return Some(installed);
+    }
+    let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons"));
+    dev.is_dir().then_some(dev)
+}
+
+/// 随包中文字体目录：用户覆盖 → 安装路径 → 开发树。
+fn cjk_font_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("RUSTIME_CJK_FONTS") {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let installed = PathBuf::from("/usr/share/rustime/fonts/cjk");
+    if installed.is_dir() {
+        return Some(installed);
+    }
+    if let Some(share) = ime_config::install_share("fonts/cjk") {
+        return Some(share);
+    }
+    let dev = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/cjk"
+    ));
+    dev.is_dir().then_some(dev)
+}
+
+/// 随包拉丁字体目录：用户覆盖 → 安装路径 → 开发树。
+fn latin_font_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("RUSTIME_LATIN_FONTS") {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let installed = PathBuf::from("/usr/share/rustime/fonts/jetbrains");
+    if installed.is_dir() {
+        return Some(installed);
+    }
+    if let Some(share) = ime_config::install_share("fonts/jetbrains") {
+        return Some(share);
+    }
+    let dev = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/JetBrainsMono-2.304/fonts/ttf"
+    ));
+    dev.is_dir().then_some(dev)
+}
+
 /// 起输入法主循环。返回只可能是**退出原因**；正常运行不会返回。
-pub fn run(dicts: &Dicts) -> Result<(), StartError> {
+pub fn run(dicts: &Dicts, config: Config, scheme: SystemScheme) -> Result<(), StartError> {
     let conn = Connection::connect_to_env().map_err(StartError::Connect)?;
     let mut el: EventLoop<'static, Frontend> =
         EventLoop::try_new().map_err(|e| StartError::Io(io::Error::other(e.to_string())))?;
@@ -794,7 +1747,17 @@ pub fn run(dicts: &Dicts) -> Result<(), StartError> {
     let mut queue: EventQueue<Frontend> = conn.new_event_queue();
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
-    let mut data = Frontend::new(registry, dicts.engine(), &qh);
+    // 主题决定一页显示几条（引擎与界面必须是同一个数，否则数字选词会错位）。
+    let mut data = Frontend::new(
+        registry,
+        dicts.engine(
+            config.page_size(),
+            config.theme.ui.punctuation_commits_candidate,
+        ),
+        config,
+        scheme,
+        &qh,
+    );
 
     // 1) 收一轮 global，然后**先判定能不能接管**，再碰键盘。
     queue.roundtrip(&mut data).map_err(dispatch_err)?;
@@ -842,6 +1805,8 @@ pub fn run(dicts: &Dicts) -> Result<(), StartError> {
         conn.flush().map_err(StartError::Backend)?;
         queue.dispatch_pending(&mut data).map_err(dispatch_err)?;
         data.tick();
+        // 一轮里所有事件处理完再画：同一帧里的多次状态变化合并成一次提交。
+        data.paint();
         let guard = queue.prepare_read();
         el.dispatch(data.poll_timeout(), &mut data)
             .map_err(StartError::Loop)?;
@@ -850,6 +1815,7 @@ pub fn run(dicts: &Dicts) -> Result<(), StartError> {
             let _ = guard.read();
         }
         queue.dispatch_pending(&mut data).map_err(dispatch_err)?;
+        data.paint();
         data.track_repeat();
     }
 }
@@ -905,5 +1871,25 @@ mod tests {
                 "这一类重试到明天也不会变成支持：{fatal}"
             );
         }
+    }
+
+    #[test]
+    fn screen_width_cap_is_eighty_percent() {
+        assert_eq!(screen_capped_max_w(900.0, 220.0, 1920, 1.0), 900.0);
+        assert_eq!(
+            screen_capped_max_w(900.0, 220.0, 1000, 1.0),
+            800.0,
+            "1000 逻辑宽的 80%"
+        );
+        assert_eq!(
+            screen_capped_max_w(900.0, 220.0, 1600, 2.0),
+            640.0,
+            "200% 下 1600 物理 = 800 逻辑"
+        );
+        assert_eq!(
+            screen_capped_max_w(900.0, 220.0, 0, 1.0),
+            900.0,
+            "还没收到 mode 时不要乱夹"
+        );
     }
 }

@@ -209,6 +209,11 @@ pub struct ImState<E: ImeEngine> {
     /// `Request`，而是留在这里由事件循环取去触发重绘。它是 `Copy` 的定长页，
     /// 存一份不额外分配。
     candidates: CandidatePage,
+    /// 本次组合里**已经上屏**的片段。
+    ///
+    /// 部分上屏（逐字选词）时引擎已经把选中的字 commit 给应用了，但输入条上还得显示
+    /// "已上屏的部分 + 剩余拼音"，否则用户看不出自己选到哪了（Spec 阶段 9 §3.2）。
+    committed: String,
 }
 
 impl<E: ImeEngine> ImState<E> {
@@ -227,6 +232,7 @@ impl<E: ImeEngine> ImState<E> {
             last_preedit: String::new(),
             last_engine_time: 0,
             candidates: CandidatePage::EMPTY,
+            committed: String::new(),
         }
     }
 
@@ -297,6 +303,21 @@ impl<E: ImeEngine> ImState<E> {
         &self.last_preedit
     }
 
+    /// 本次组合里已经上屏的片段（部分上屏后显示在拼音左侧；没有就返回空串）。
+    #[must_use = "查询结果需要被使用"]
+    pub fn committed(&self) -> &str {
+        if self.last_preedit.is_empty() {
+            return "";
+        }
+        &self.committed
+    }
+
+    /// 当前输入模式（中/英），候选窗的状态胶囊要它。
+    #[must_use = "查询结果需要被使用"]
+    pub fn mode(&self) -> ime_core::InputMode {
+        self.engine.mode()
+    }
+
     /// 当前生效的光标附近文本。
     #[must_use = "查询结果需要被使用"]
     pub fn surrounding(&self) -> Option<&Surrounding> {
@@ -348,6 +369,7 @@ impl<E: ImeEngine> ImState<E> {
                     // 新激活：上一轮的组合串不能带进来。
                     self.engine.reset();
                     self.held = Held::default();
+                    self.committed.clear();
                 }
                 if was_active && !self.current.active && !self.last_preedit.is_empty() {
                     // 失焦清空 preedit（Spec 任务 4）：发一次空 preedit 并生效。
@@ -363,6 +385,7 @@ impl<E: ImeEngine> ImState<E> {
                 }
                 if !self.current.active {
                     self.engine.reset();
+                    self.committed.clear();
                 }
                 out
             }
@@ -371,6 +394,7 @@ impl<E: ImeEngine> ImState<E> {
                 // 多等一个 done 就可能吞掉用户按键，而"绝不吞键"是 0.2 的第一条。
                 self.pending.unavailable = true;
                 self.current.unavailable = true;
+                self.committed.clear();
                 let mut out = Vec::new();
                 if !self.last_preedit.is_empty() {
                     out.push(Request::SetPreedit {
@@ -509,6 +533,13 @@ impl<E: ImeEngine> ImState<E> {
             out.push(Request::CommitString {
                 text: commit.clone(),
             });
+            // 部分上屏：还有剩余拼音就是"这串组合的一部分"，累计起来给输入条看；
+            // 组合结束（preedit 空了）则归零，下一轮重新开始。
+            if engine_out.preedit.is_active() {
+                self.committed.push_str(commit);
+            } else {
+                self.committed.clear();
+            }
         }
         self.candidates = engine_out.candidates;
         let caret = u32::from(engine_out.preedit.caret_bytes);

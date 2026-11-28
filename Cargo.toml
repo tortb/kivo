@@ -9,10 +9,11 @@ members = [
     "crates/ime-config",
     "crates/ime-settings",
     "crates/ime-bench",
+    "crates/ime-preview",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-only"

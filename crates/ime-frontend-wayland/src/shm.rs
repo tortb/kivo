@@ -173,15 +173,13 @@ pub struct ShmCanvas {
 impl ShmCanvas {
     /// 建 `buffers` 格、`w × h` 大小的共享内存池。
     pub fn new(shm: &WlShm, qh: &QueueHandle<Frontend>, w: u32, h: u32) -> io::Result<Self> {
-        let stride = i32::try_from(w).map_err(|_| io::Error::other("宽溢出"))?
-            * i32::try_from(BYTES_PER_PIXEL).unwrap_or(4);
-        let size = usize::try_from(stride).map_err(|_| io::Error::other("stride 溢出"))?
-            * usize::try_from(h).map_err(|_| io::Error::other("高溢出"))?;
-        let (file, pool) = shm_pool(shm, qh, size)?;
+        let (stride, plane, pool_size) = pool_layout(w, h)?;
+        let (file, pool) = shm_pool(shm, qh, pool_size)?;
         let buffers = (0..2)
             .map(|i| {
+                let offset = i * plane;
                 pool.create_buffer(
-                    i32::try_from(i * size / 2).unwrap_or(0),
+                    i32::try_from(offset).unwrap_or(0),
                     i32::try_from(w).unwrap_or(i32::MAX),
                     i32::try_from(h).unwrap_or(i32::MAX),
                     stride,
@@ -255,13 +253,36 @@ impl Drop for ShmCanvas {
 }
 
 /// 建一个 `/dev/shm` 下的匿名共享内存文件并开池。
+/// 两格缓冲的几何：`(stride, 每格字节数, 池总字节数)`。
+///
+/// 两格必须**各自**占满一个 plane，池子长度是两格之和。上一版池子只按一格分配、
+/// 第二格偏移是 plane/2，合成器直接报 "Invalid width, height or stride"
+/// （2026-10-24 在嵌套 sway 上抓到）。抽成纯函数是为了不让这条算术再退化。
+fn pool_layout(w: u32, h: u32) -> io::Result<(i32, usize, usize)> {
+    let stride = i32::try_from(w).map_err(|_| io::Error::other("宽溢出"))?
+        * i32::try_from(BYTES_PER_PIXEL).unwrap_or(4);
+    let plane = usize::try_from(stride).map_err(|_| io::Error::other("stride 溢出"))?
+        * usize::try_from(h).map_err(|_| io::Error::other("高溢出"))?;
+    let pool_size = plane
+        .checked_mul(2)
+        .ok_or_else(|| io::Error::other("共享内存池尺寸溢出"))?;
+    Ok((stride, plane, pool_size))
+}
+
 fn shm_pool(
     shm: &WlShm,
     qh: &QueueHandle<Frontend>,
     size: usize,
 ) -> io::Result<(std::fs::File, WlShmPool)> {
     let path = format!("/dev/shm/rust-ime-popup-{}-{}", process::id(), size);
-    let mut file = std::fs::File::create(&path)?;
+    // 必须可读可写：合成器要用 PROT_READ 做 mmap；File::create（O_WRONLY）会让
+    // `wl_shm.create_pool` 在合成器侧报 "Failed to create memory mapping"。
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)?;
     // 立刻 unlink：fd 还有效、页面还在，目录项已经没了。
     let _ = std::fs::remove_file(&path);
     file.set_len(u64::try_from(size).unwrap_or(0))?;
@@ -283,6 +304,15 @@ mod tests {
         let mut pix = Pixmap::new(w, h).expect("测试画布");
         pix.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
         pix
+    }
+
+    #[test]
+    fn pool_has_room_for_two_full_planes() {
+        let (stride, plane, pool) = pool_layout(220, 86).expect("尺寸合法");
+        assert_eq!(stride, 880);
+        assert_eq!(plane, 880 * 86);
+        assert_eq!(pool, plane * 2, "池子必须能装下两格");
+        assert!(plane * 2 <= pool, "第二格 offset+plane 不能越过池尾");
     }
 
     #[test]

@@ -1,0 +1,182 @@
+# RustIME 主题与配置
+# 改完保存即可热重载；`ui.color_scheme = "auto"` 跟随 xdg-desktop-portal。
+
+version = 1
+
+[keys]
+next_page = [
+    "equal",
+    "period",
+    "PageDown",
+    "Right",
+]
+prev_page = [
+    "minus",
+    "comma",
+    "PageUp",
+    "Left",
+]
+toggle_mode = ["Shift"]
+
+[ui]
+color_scheme = "auto"
+show_comment = false
+show_committed = true
+# 组合中按标点：先把高亮候选上屏，再跟标点。改后需重启进程。
+punctuation_commits_candidate = true
+direction = "horizontal"
+opacity = 1.0
+
+[dark]
+name = "dark"
+brand_icon = "brand-dark"
+
+[dark.colors]
+preedit_bg = "#1E263CC7"
+candidate_bg = "#1A2133CC"
+preedit_text_bg = "#FFFFFF0E"
+border = "#FFFFFF14"
+divider = "#FFFFFF1F"
+highlight_top = "#2B4FC8FF"
+highlight_bottom = "#3B63E0FF"
+highlight_text = "#F7F9FFFF"
+text = "#E6EAF5FF"
+text_dim = "#7C86A3FF"
+caret = "#4C7DFFFF"
+button_bg = "#FFFFFF14"
+icon = "#C9D2E6FF"
+brand = "#3D6BF5FF"
+brand_bg = "#2A3A60FF"
+shadow = "#0508128C"
+
+[dark.geometry]
+preedit_h = 41.0
+candidate_h = 41.0
+gap = 4.0
+bar_pad_x = 10.0
+bar_radius = 20.5
+preedit_inset_left = 6.0
+preedit_inset_right = 10.0
+brand_size = 26.0
+brand_gap = 8.0
+preedit_pad_x = 8.0
+caret_w = 2.0
+item_h = 30.0
+item_radius = 8.0
+item_pad_x = 11.0
+item_gap = 0.0
+num_gap = 10.0
+lang_btn_h = 26.0
+lang_btn_pad_x = 10.0
+lang_gap = 10.0
+divider_h = 20.0
+divider_gap = 8.0
+tool_gap = 0.0
+icon_btn = 26.0
+icon_px = 17.0
+min_w = 220.0
+max_w = 900.0
+items_per_page = 8
+
+[dark.font]
+cjk = [
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "Noto Sans SC",
+    "sans-serif",
+]
+latin = [
+    "JetBrains Mono",
+    "monospace",
+]
+preedit_px = 16.0
+item_px = 14.5
+num_px = 12.5
+comment_px = 10.5
+lang_px = 12.5
+
+[dark.motion]
+animations = true
+highlight_ms = 120
+appear_ms = 100
+
+[dark.shadow]
+blur = 12.0
+dy = 4.0
+
+[light]
+name = "light"
+brand_icon = "brand-light"
+
+[light.colors]
+preedit_bg = "#FFFFFFB8"
+candidate_bg = "#FFFCFEB0"
+preedit_text_bg = "#FFFFFF9A"
+border = "#FFFFFFE6"
+divider = "#2A22331A"
+highlight_top = "#F0648FFF"
+highlight_bottom = "#F47AA0FF"
+highlight_text = "#FFFFFFFF"
+text = "#2A2233FF"
+text_dim = "#9A8FA8FF"
+caret = "#F0648FFF"
+button_bg = "#2A22330D"
+icon = "#6B5E73FF"
+brand = "#F0648FFF"
+brand_bg = "#FFFFFFCC"
+shadow = "#B46A8C4D"
+
+[light.geometry]
+preedit_h = 41.0
+candidate_h = 41.0
+gap = 4.0
+bar_pad_x = 10.0
+bar_radius = 20.5
+preedit_inset_left = 6.0
+preedit_inset_right = 10.0
+brand_size = 26.0
+brand_gap = 8.0
+preedit_pad_x = 8.0
+caret_w = 2.0
+item_h = 30.0
+item_radius = 8.0
+item_pad_x = 11.0
+item_gap = 0.0
+num_gap = 10.0
+lang_btn_h = 26.0
+lang_btn_pad_x = 10.0
+lang_gap = 10.0
+divider_h = 20.0
+divider_gap = 8.0
+tool_gap = 0.0
+icon_btn = 26.0
+icon_px = 17.0
+min_w = 220.0
+max_w = 900.0
+items_per_page = 8
+
+[light.font]
+cjk = [
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "Noto Sans SC",
+    "sans-serif",
+]
+latin = [
+    "JetBrains Mono",
+    "monospace",
+]
+preedit_px = 16.0
+item_px = 14.5
+num_px = 12.5
+comment_px = 10.5
+lang_px = 12.5
+
+[light.motion]
+animations = true
+highlight_ms = 120
+appear_ms = 100
+
+[light.shadow]
+blur = 12.0
+dy = 4.0

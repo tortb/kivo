@@ -58,12 +58,35 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // 配置读坏了不阻断输入：打清楚原因，退回内置默认（热重载时同理，保留上一份）。
+    let loaded = match ime_config::load() {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            eprintln!("配置不可用，使用内置默认: {e}");
+            ime_config::Loaded {
+                config: ime_config::Config::default(),
+                source: ime_config::Source::Builtin,
+                warnings: Vec::new(),
+            }
+        }
+    };
+    eprintln!("配置来源: {}", loaded.source.describe());
+    for warning in &loaded.warnings {
+        eprintln!("配置: {warning}");
+    }
+    let scheme = ime_config::SystemScheme::start();
+    eprintln!(
+        "系统配色: {:?}",
+        scheme
+            .prefers_dark()
+            .map(|dark| if dark { "深色" } else { "浅色" })
+    );
     // 任务 6：断线重连。合成器重启（或从 headless 换到真会话）时进程不该跟着没，
     // 但也不许无限转 —— 退避与放弃条件都在 `loop_::retry_delay` 里。
     let mut failures = 0u32;
     loop {
         let started = Instant::now();
-        let Err(err) = loop_::run(&dicts) else {
+        let Err(err) = loop_::run(&dicts, loaded.config.clone(), scheme.clone()) else {
             return ExitCode::SUCCESS;
         };
         eprintln!("{err}");

@@ -1,6 +1,6 @@
 [package]
 name = "ime-ui"
-description = "候选窗渲染层：wl_shm + tiny-skia + cosmic-text，可被多个前端复用"
+description = "候选窗渲染层：tiny-skia + cosmic-text，可被多个前端复用"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,12 @@ publish.workspace = true
 cosmic-text = "0.17.0"
 ime-core = { path = "../ime-core" }
 tiny-skia = "0.12.0"
-# 阶段 7 引入 tiny-skia / cosmic-text，选型理由与许可证见 docs/phase-7.md。
+# 主题 token 的读写 schema：只做反序列化，不做任何 IO（IO 在 ime-config）。
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# 视觉回归：解码基线 PNG 做逐像素比对（tiny-skia 已经依赖它，不新增下载）。
+png = "0.18"
 
 [lints]
 workspace = true

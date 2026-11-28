@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 fst = "0.4.7"
-ime-core = { version = "0.1.0", path = "../ime-core" }
+ime-core = { path = "../ime-core" }
 # 阶段 2 引入 YAML 解析与 fst，届时在 docs/phase-2.md 说明选型理由与许可证。
 
 # 往返测试（tests/roundtrip.rs）要直接查词库，集成测试看不到 dependencies，得单列。

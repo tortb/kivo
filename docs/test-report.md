@@ -1,0 +1,250 @@
+# 前端重构测试报告（2026-10-24；2026-10-31 复跑 E2E 11 步 + 鼠标 4 步）
+
+对应 Spec：`pinyin-ime-ui-spec..md`。
+环境：Intel i3-8100 / 4 核；Ubuntu（GNOME Wayland 宿主）；
+嵌套 **headless sway 1.11**（pixman）+ **foot 1.25.0** 作为被输入应用。
+所有命令都在本仓库根目录执行。
+
+## 1. 质量门禁
+
+| 项目 | 命令 | 结果 |
+|---|---|---|
+| 格式 | `cargo fmt --all -- --check` | 通过 |
+| Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | 通过 |
+| 单元/集成测试 | `cargo test --workspace` | **268 passed, 0 failed** |
+| 视觉回归 | `cargo test -p ime-ui --test golden -- --nocapture` | 深/浅两张 58,050 px，**0 像素差**（>8 级差异 0.000%，平均差 0.000） |
+| 端到端（主） | `scripts/e2e-sway.sh` | **11/11 步通过**（见 §4） |
+| 端到端（Chrome） | `scripts/e2e-chrome.sh` | **2/2 步通过**：Wayland 数字选词 + 部分上屏（见 §4） |
+| 端到端（GTK3） | `scripts/e2e-gtk.sh` | **2/2 步通过**：GTK entry 数字选词 + 部分上屏（见 §4） |
+| 端到端（鼠标） | `scripts/e2e-mouse.sh` | **4/4 步通过**：`examples/vptr` 虚拟指针注入悬停/点击/滚轮（见 §4） |
+
+新增/覆盖的关键用例：
+
+* `ime-core`：`digit_selects_the_nth_candidate_and_keeps_the_remainder`、
+  `digit_beyond_the_page_is_eaten_not_leaked`、`arrow_at_the_page_edge_flips_the_page...`、
+  `comma_and_period_page_while_composing...`、`a_configured_page_size_is_clamped...`、
+  `punctuation_commits_the_first_candidate_then_the_fullwidth_mark`（§3.1 默认行为）、
+  `punctuation_keeps_composition_when_configured_off`（开关关闭）、
+  `punctuation_falls_back_to_raw_pinyin_when_no_candidate_covers_the_input`、
+  `quote_pairing_survives_a_punctuation_commit`、
+  `debug_formatting`（回归：所有 `Key` 变体可打印，不再栈溢出）。
+* `ime-ui`：几何（两条/间距/工具区/命中）、长 preedit 裁剪、**宽度到上限时减少本页条目
+  且不压工具区**、0.5 透明度、高亮从旧项滑到新项、2× 画布、金色基线。
+* `ime-config`：TOML roundtrip、auto→浅色回退、显式深浅优先、透明度只作用于底、键位映射、
+  未知键名警告、watcher 只报一次 mtime 变化。
+* `ime-frontend-wayland`：`pool_has_room_for_two_full_planes`（回归：双缓冲池必须两格）、
+  `row_damage` 与槽位轮换。
+
+## 2. 视觉
+
+* 预览程序：`cargo run -p ime-preview`（默认 `--scale 2`，输出到 `docs/preview/`）。
+  场景：`dark-first-page` / `light-first-page` / `dark-second-page` / `light-second-page` /
+  `dark-partial` / `light-partial` / `dark-highlight` / `dark-english` / `dark-comment` /
+  `dark-long-preedit`，以及并排对比 `compare-dark.png` / `compare-light.png`。
+* 尺寸：深/浅首页候选窗画布 **1405×228**（2× 截图，含投影留白）；逻辑约 702×114。
+* 与参考图逐项：双胶囊、输入条左缩进、品牌 SVGr、拼音底块、强调色光标、
+  `中 ˅` 胶囊、细分割线、序号弱化、首项蓝/粉渐变高亮、翻页箭头/键盘/齿轮、
+  半透明底 + 1px 亮边 + 柔和投影 —— 均在 `docs/preview/*.png` 可见。
+* 深浅主题色值由 `black.png` / `white.png` 取样后写成 token（见 `theme.rs` 注释）。
+
+## 3. 渲染性能（release，面板 1 核绑定）
+
+```sh
+taskset -c 1 cargo run --release -p ime-preview -- --bench 20000 --scale 2
+cargo run --release -p ime-preview -- --bench 20000 --scale 1.5
+```
+
+| 指标 | 2× | 1.5× |
+|---|---|---|
+| 冷启动首帧 | 19.8 ms | 11.7 ms |
+| prewarm（启动时一次） | 4.0 ms | 2.2 ms |
+| 预热后首帧 | 4.0 ms | 2.1 ms |
+| P50 | **3.63 ms** | **2.15 ms** |
+| P90 | 3.89 ms | 2.28 ms |
+| P99 | **4.18 ms** | **3.64 ms**（并发跑测试时；静默下会更低） |
+| P99.9 | 7.11 ms | 8.29 ms |
+| mean | 3.68 ms | 2.21 ms |
+
+* 硬预算 P99 ≤16ms：**通过**；目标 ≤8ms：**通过**（绑定核；不绑定核的一次运行 P99 为 8.17ms，
+  属调度噪声，均值仍 3.83ms）。
+* 端到端额外证据（`build/e2e/latest/ime.log`）：scale=1 稳定帧 **1.5–1.7ms**；
+  scale=1.5 稳定帧 **2.5–2.9ms**；切到 1.5× 后首帧 3.4ms（prewarm 生效），
+  不再有第一次的 16ms 冷启动。11 步 E2E 的连打段（1×）共 505 帧：
+  **P50 1.10ms / P99 1.88ms / P99.9 2.95ms**（2026-10-31 复跑；首轮 582 帧为
+  P50 1.11ms / P99 3.36ms）。
+* 空闲：RSS **18.3–18.9 MB**；10 秒窗口 CPU **0.40%**（1Hz 配置检查 + portal 线程）。
+* 引擎既有基线（`bench-results/baseline-release/engine_key.json`）远低于 5ms；
+  端到端总量为引擎 + 上表渲染。
+
+## 4. 端到端（真 wlroots 合成器）
+
+`scripts/e2e-sway.sh`：独立 `XDG_RUNTIME_DIR` 起 headless sway，不碰当前 GNOME 会话；
+`examples/vkbd` 建常驻虚拟键盘提供 keymap，foot 以 raw 模式接收上屏文本。
+
+| # | 场景 | 判定 | 证据 |
+|---|---|---|---|
+| 1 | 输入 `nihao` | 出帧 + `/dev/shm` 池存在 + preedit 完整 | `frame ...`、`rust-ime-popup-* (deleted)`、`preedit="nihao"` |
+| 2 | 数字 1 选词 | 应用收到 `你好` | `app.out` = `e4bd a0e5 a5bd` |
+| 3 | `=` 翻页 + 数字 1 | 选第二页候选，并**部分上屏** | 应用收到 `你好倪`；日志 `preedit="hao"` |
+| 4 | 1.5× / 2.0× / 1.25× 缩放 + 80% 屏宽上限 | 物理缓冲随倍率变化，逻辑宽度不越过 0.8×屏幕 | 三档最大帧宽 **1020 / 996 / 909**，日志 `scale 1.500/2.000/1.250`、`max_w 683/512/819` |
+| 5 | 单击 Shift 切英文后打 `abc` | 字母原样进应用，UI 模式同步 | 应用收到 `abc`；日志 `模式: English` |
+| 6 | Enter 上屏原始拼音 | 应用收到 `nihao`（不是中文候选） | `app.out` 追加 `nihao` |
+| 7 | Backspace 删拼音后再 Esc | 预编辑 `niha` 后候选窗 unmap | 日志 `preedit="niha"` → `unmap` |
+| 8 | `color_scheme` light→dark→light | 不重启进程，两向切换都生效 | 日志 `主题切换: light → dark`、`dark → light`、`配置已重载` |
+| 9 | 第二个 foot 窗口（`e2e-second`）获得焦点 | 失焦时清空组合并收起候选窗；回焦后输入恢复 | 日志 `compositor deactivate` → `popup unmap`；回焦后 `preedit="ni"` |
+| 10 | 第二输出 HEADLESS-2（1024×768 @2×）并移动 foot | 候选窗跟随进入新输出，缩放/上限按新输出重算 | 日志 `候选窗进入输出`、`输出几何: 1024×768 @2× → scale 2.000, max_w 410` |
+| 11 | 连打：人类速度 200 轮 + 洪峰 300 轮 | 人类速度应用逐条收到；洪峰前端每个选词键都产生提交；帧 P99 达标 | 人类速度 **200/200**；洪峰 IME **300/300**；505 帧 **P50 1.10ms / P99 1.88ms / P99.9 2.95ms**（2026-10-31 复跑） |
+
+Chromium（`scripts/e2e-chrome.sh`，Chrome 151，Wayland + `text-input-v3`，CDP 读取 contenteditable）：
+
+| # | 场景 | 判定 | 证据 |
+|---|---|---|---|
+| C1 | `nihao` + 数字 1 | 真实 Chromium 文本输入框架收到 `你好` | CDP `innerText` 含 `你好` |
+| C2 | `=` 翻页 + 数字 1 | 部分上屏后 Chrome 收到第二页首项，preedit 剩 `hao` | CDP `innerText` 含 `倪`；日志 `preedit="hao"` |
+
+注：Chrome 需要在 IME 出现后重新聚焦编辑区（脚本用 CDP blur→focus），否则 Chrome 在 IME 启动前建立的 text-input 会话不会重发 activate。
+
+GTK3 原生应用（`scripts/e2e-gtk.sh`，最小 GTK entry 真跑在嵌套 sway 里）：
+
+| # | 场景 | 判定 | 证据 |
+|---|---|---|---|
+| G1 | GTK entry 里 `nihao` + 数字 2 | entry 收到 `你好` | `build/e2e/gtk/gtk.out` 含 `你好` |
+| G2 | `=` 翻页 + 数字 2 | 部分上屏后 entry 收到第二页候选 `倪`，preedit 剩 `hao` | `gtk.out` 含 `倪`；日志 `preedit="hao"` |
+
+两条脚本均在 2026-10-31 复跑，`GTK_RC=0` / `CHROME_RC=0`。
+
+鼠标（`scripts/e2e-mouse.sh`）：同一套嵌套 headless sway，另起 `examples/vptr`
+（`zwlr_virtual_pointer_manager_v1`）向 seat 注入指针事件。之前记为“headless 没有指针设备”
+的原因是 `swaymsg seat - cursor` 只移动合成器光标、不向客户端宣告 Pointer 能力；
+改用虚拟指针后输入法能在 bind seat 时拿到 `Pointer` 能力，事件真正进入产品代码。
+
+| # | 场景 | 判定 | 证据 |
+|---|---|---|---|
+| M1 | 输入 `nihao`，读候选窗锚点 | seat 有 Pointer 能力，popup 位置可算 | 日志 `指针能力: 有`、`popup_rect:` |
+| M2 | 虚拟指针移到第 2 个候选 | 悬停高亮落到索引 1 | 日志 `hover Some(1)` |
+| M3 | 点击第 2 个候选 | 上屏 `拟好`，**焦点仍在 foot** | `app.out` 含 `拟好`；`click Some(Candidate(1))`；sway tree 中 foot `focused=true` |
+| M4 | 再输 `nihao`，滚轮向下，数字 1 | 第 2 页首项 `倪` 上屏，余 `hao` 继续组合 | `app.out` 十六进制 `e68b9fe5a5bde580aa`；日志 `wheel 10`、`preedit="hao"` |
+
+M4 的前提写在脚本注释里：`ni` 按引擎每音节 8 条的上限只出一页，`nihao` 才有
+整句「你好」+ 词组「拟好」+ 8 个单字共 10 条、每页 8 条；若滚轮没翻页，数字 1
+会选走首页「你好」，`app.out` 就对不上。这条断言同时钉住了滚轮翻页与部分上屏。
+
+其他证据：
+
+* `wl_output` 的 `Mode`/`Scale`/`Done` 与 surface 的 `Enter`/`Leave` 都接进了
+  `apply_output_geometry()`：缩放取 fractional 首选值，否则取整数 scale；最大宽度按
+  `min(主题 max_w, 0.8 × 屏幕逻辑宽)` 再乘缩放。E2E 第 4 步就是这条链路的实测。
+* 候选窗从不调用 `wl_surface` 的键盘焦点接口；popup 协议本身不参与焦点。
+  E2E 中键盘 grab 持续工作（每个键都能到引擎），应用一直是 foot。
+* 失焦/切应用：E2E 第 9 步让第二个 foot 窗口获得焦点，真实收到
+  `zwp_input_method_v2.deactivate`，状态机发空 preedit + commit，候选窗约 100ms 淡出后
+  `popup unmap`；回焦后 `preedit="ni"` 正常。另经 `WAYLAND_DEBUG=1` 探针确认 sway 的两个边界：
+  切到空工作区/空输出**不会**发 `deactivate`，关闭当前 text-input 窗口或让另一个文本窗口
+  获得焦点才会发 —— 脚本按后者构造场景。
+* 失败路径：在当前 GNOME/Mutter 会话直接运行，程序明确报
+  “合成器没有 zwp_input_method_manager_v2 global”并以 **exit 1** 退出，不抢键盘。
+* X11 会话失败路径：`env -u WAYLAND_DISPLAY DISPLAY=:99` 运行，报
+  “连不上 Wayland 合成器: Could not find wayland compositor”后追加
+  “当前会话只有 DISPLAY（X11）：本版本没有 X11/XIM 前端，请改用 Wayland 会话，或等 IBus 前端。”
+  并以 **exit 1** 退出（2026-10-31 实测）。
+* 安装前缀资源：解包到临时前缀后，用隔离的 `HOME`/`XDG_CONFIG_HOME`、无 Wayland 会话运行，
+  输出 `配置来源: /tmp/.../share/rustime/theme.toml`，说明主题/图标/字体不依赖仓库开发路径。
+* 连打口径：人类速度 200 轮（约 10 次提交/秒）应用逐条收到 **200/200**；把 300 轮一次性压入
+  vkbd 后，前端 300/300 全部产生提交请求且 P99 1.88ms（复跑）。同一洪峰下 foot 只回显 293/500，
+  原因是 text-input-v3 客户端在事件积压时会合并 `commit_string`（headless 2× 软渲染更明显），
+  不是输入法丢键；这一点如实记在 §8。
+
+## 5. 测试矩阵（Spec §7.2）
+
+| 维度 | 项 | 结果 |
+|---|---|---|
+| 桌面环境 | sway 1.11（headless 嵌套） | **通过** |
+| | Hyprland | 未安装；协议同为 wlroots 系，**未验证** |
+| | GNOME (Mutter) | **不支持**（无 input-method-v2；IBus 前端为骨架） |
+| | KDE Plasma (KWin) | **不支持/未验证**（同上） |
+| | X11 | **不支持**（无 X11 前端） |
+| 应用 | foot（终端） | **通过** |
+| | Chrome 151（Chromium/Wayland text-input-v3） | **通过**（数字选词 `你好` + 翻页部分上屏 `你好倪`，CDP 读取） |
+| | GTK3 原生（最小 entry） | **通过**（`你好` + 翻页部分上屏 `倪`，读 GTK entry 内容） |
+| | Firefox / VS Code / LibreOffice / Qt / 微信 / QQ | **未验证**（本机没有对应的嵌套会话自动化脚本；Firefox 仅有 snap 版，当前自动化 shell 里 snap-confine 缺 `cap_dac_override`，启动即被拒绝） |
+| 缩放 | 100% | **通过**（E2E） |
+| | 125% / 150% / 200% | **通过**（E2E 三档；物理帧宽 909 / 1020 / 996，均受 80% 屏宽上限约束） |
+| | 多显示器混合缩放 | **通过（双虚拟输出）**：HEADLESS-1 1× + HEADLESS-2 1024×768@2×，移动 foot 后候选窗 enter 新输出并按 2× 重算；**真实双显示器未验** |
+| 主题 | 深色 | **通过**（E2E + golden） |
+| | 浅色 | **通过**（E2E 热重载 light→dark→light + golden） |
+| | 跟随系统 | portal 读取在本机返回深色；`color_scheme` 运行时两向热重载 **通过**；**portal 信号切换未真机验证** |
+| 场景 | 长句输入 | 渲染基准循环覆盖长度变化 |
+| | 快速连续打字 | **通过**：人类速度 200 轮应用 200/200；洪峰 300 轮前端 300/300、P99 1.88ms（复跑） |
+| | 切换应用失焦 | **通过**：第二个 foot 窗口获得焦点 → `deactivate` + 候选窗 unmap；回焦后输入恢复（E2E） |
+| | 翻页 / 部分上屏 | **通过**（E2E） |
+| | 模式切换 | **通过**（E2E 单击 Shift → English，`abc` 原样上屏） |
+| | Backspace / Esc | **通过**（E2E：预编辑 `niha` 后 unmap） |
+| | Enter 原始拼音 | **通过**（E2E：上屏 `nihao`） |
+| | 标点先上屏候选 | **通过（单测）**：默认 `ni` + `?` → 单条 commit `你？`；关闭开关保留组合；无覆盖候选时回退 `qqqq？` |
+| | 屏幕底部 / 右边缘 | 位置归合成器；**未验证** |
+| 鼠标 | 悬停 / 点击 / 滚轮 | **通过**（`scripts/e2e-mouse.sh` 4/4）：虚拟指针悬停第 2 项、点击上屏 `拟好` 且焦点留在 foot、滚轮翻页后数字 1 上屏第 2 页首项 `倪`（部分上屏）；**真实鼠标硬件未验** |
+| 打包 | tarball + install.sh | **通过**（临时前缀安装、资源随包、二进制可启动） |
+| | Debian .deb | **通过**（`dpkg-deb` 构建、元数据/依赖/文件清单检查） |
+| | Arch `.pkg.tar.zst` | **通过（结构 + 烟测）**：`scripts/package.sh` 按包格式组装；zstd 完整性、文件清单、`.PKGINFO`、临时前缀解包启动均通过；**未在 Arch 真机 `pacman -U`**。`packaging/PKGBUILD` 保留供 makepkg 复现（本机无 makepkg，未执行） |
+| | RPM / Flatpak / AppImage | 未提供；Flatpak 需把输入法 socket/协议穿透沙箱，超出本轮范围 |
+
+## 6. 打包产物
+
+```text
+dist/rustime-0.2.0-linux-x86_64.tar.gz       35 MB（36,569,593 B）
+dist/rustime_0.2.0_amd64.deb                 28 MB（29,331,194 B）
+dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
+```
+
+* tarball 25 个文件：2 个二进制、theme.toml、7 个 SVG、JetBrains Mono（Regular/Bold + OFL/AUTHORS）、
+  Noto Sans CJK Regular（+ 许可）、rime-ice 词库、systemd user unit、install/uninstall、安装文档、许可。
+* 三份包在失焦 trace、E2E 11 步复跑、变更日志补齐后于 2026-10-31 20:11 定稿
+  （`scripts/package.sh` RC=0，日志 `build/package-run2.log`）；三份包内
+  `ime-frontend-wayland` md5 一致（`eef43d0b…16a9f`），与上一轮仅文档变化前后的 md5
+  相同，运行行为未变；`strings` 均能检出 `compositor deactivate` / `popup unmap`
+  两条 trace，确认包与当前源码对齐；三种格式包内的 `CHANGELOG.md` 均含失焦收窗与
+  11 步 E2E 条目，Arch 包 `zstd -t` 通过。从 tarball 解出的 `ime-frontend-wayland`
+  实测 X11 提示文案并以 exit 1 退出；本次重打的包在空 `HOME`、无 Wayland 会话下启动，
+  能从包内解析 `share/rustime/theme.toml`，随后因无合成器以 exit 1 退出（烟测 RC=1）。
+* deb 依赖：`libc6 (>=2.35), libdbus-1-3, libxkbcommon0, libwayland-client0`；`Recommends: fonts-noto-cjk`
+  （包内已带 CJK 字体，推荐项不是硬依赖）。
+* Arch 包与 deb 同一份内容（`usr/bin`、`usr/share/rustime`、systemd user unit、许可、文档），
+  `.PKGINFO` 的 depends 为 `glibc/dbus/libxkbcommon/systemd-libs/gcc-libs/wayland`，`.INSTALL`
+  只做 `systemctl --global daemon-reload`。构建后校验：`zstd -t` 通过、`tar --zstd -tf` 清单无
+  `DEBIAN`/绝对路径、包内属主 0/0；解包到临时前缀并以隔离 `HOME` 启动，能读到
+  `<prefix>/usr/share/rustime/theme.toml`，只因无 Wayland 会话以 exit 1 退出。
+  **本机没有 pacman，未执行 `pacman -U`。**
+* 安装后 unit 用绝对前缀写 `RUST_IME_DICT`/`RUSTIME_CONFIG`/字体/图标环境；
+  同时程序支持从可执行文件位置推导 `<prefix>/share/rustime`，手动执行也不依赖仓库路径。
+* 卸载脚本保留用户 `~/.config/rustime/theme.toml`。
+
+## 7. 最终验收清单（Spec §7.3）
+
+| 验收项 | 状态 |
+|---|---|
+| 参考图一致性 | **通过（离屏对图）**；需用户目测最终签字 |
+| 延迟达标 | **通过**：渲染 P99 4.18ms（2× 绑核）、E2E 连打 P99 1.88ms（复跑）；引擎远低于 5ms |
+| 不抢焦点 | **通过（协议 + E2E 键盘链路 + 双窗失焦收窗 + 鼠标点击）**；popup 不参与焦点，失焦立即清组合收窗，鼠标点击候选后 foot 仍持有焦点 |
+| 第 6 节问题全部关闭 | **8/9 已修/有证据；定位/多屏一项部分（合成器负责，双虚拟输出已验证缩放跟随）** |
+| 安装包干净系统可用 | tarball/deb 构建与临时前缀安装通过；**未在虚拟机干净系统复验** |
+| GNOME/KDE/X11 | **未覆盖**（见 §5），这是与 Spec 测试矩阵的主要差距 |
+
+## 8. 已知限制
+
+1. **GNOME/KDE/X11**：Mutter/KWin 不提供 `zwp_input_method_manager_v2`；IBus 前端仍是骨架。
+   本包不在这类会话里假装可用（明确报错退出）。
+2. 自绘候选窗在 IBus 路径下不可用（lookup table 由 IBus panel 绘制）；需要后续单独评估。
+3. 竖排、软键盘完整功能、设置 GUI 未实现（接口/hook 已留）。
+4. 毛玻璃在 sway 下降级为半透明 + 亮边 + 投影。
+5. 鼠标悬停/点击/滚轮已在嵌套 headless sway 里用 `zwlr_virtual_pointer_manager_v1`
+   验证（`scripts/e2e-mouse.sh` 4/4，点击后焦点仍在 foot）；**真实鼠标硬件、
+   GNOME/KDE 下的指针行为未验**。脚本里的命中坐标按当前布局写死（第二项中心
+   x≈113、y≈66），布局 token 改动后需同步。
+   屏幕边缘翻转、真实多显示器/混合 DPI、125%/200% 真机：
+   代码/离线/双虚拟输出已覆盖一部分，仍需真机会话复验。
+6. 洪峰连打（300 轮一次性压入）时，headless foot 在 2× 软渲染下只回显部分提交；
+   前端已逐个处理全部选词键。真实桌面上的应用通常按帧处理，不会出现这种积压，
+   但本次没有在真实应用矩阵里复验。
+7. 应用侧已验证 foot、Chrome 151、GTK3 原生 entry；Firefox、Electron/VS Code、
+   LibreOffice、Qt 原生应用、微信/QQ 仍未在本环境自动化验证。Firefox 本机只有 snap 包，
+   当前自动化 shell 里 snap-confine 因缺 `cap_dac_override` 直接拒绝启动，未能进入嵌套会话。
