@@ -10,6 +10,7 @@
 - 引擎相关设置热重载时重建引擎并清空组合；主题类设置只换渲染层；坏配置保留上一份并继续输入。
 - 用户词典 `user.dict.tsv`：查看、增删、导入、导出（排序学习在后续版本接入）。
 - 修复缺 `[light]` 配置段时误用深色主题的 serde 默认问题。
+- 修复前端启动竞态：合成器的 keymap 事件可能晚于 input-method grab 建立，此前同步等两轮 roundtrip 会偶发落空，按 NoKeymap 整轮重连直至退出；现启动期给 keymap 2 秒宽限（`scripts/e2e-launch-reliability.sh` 回归：修复前 ~4/11 失败，修复后串行 10/10 + 并行 9/9）。
 - 设置窗口截图存档：`docs/preview/settings-{light,dark}.png`。
 - systemd user 服务加崩溃重启限频（60 秒内最多 5 次）；发布 0.3.0 三格式安装包（tar.gz / deb / pkg.tar.zst）。
 

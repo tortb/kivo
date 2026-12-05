@@ -1836,9 +1836,17 @@ pub fn run(dicts: &Dicts, config: Config, scheme: SystemScheme) -> Result<(), St
     data.im = Some(im);
     data.grab = Some(grab);
 
-    // 3) keymap 是 `key` 之前到的；roundtrip 把它收进来（收不到就多给一轮机会）。
+    // 3) keymap 是 `key` 之前到的；roundtrip 把它收进来。合成器把虚拟键盘的 keymap
+    //    落进 seat 与 input-method grab 的建立之间有竞态（阶段 4 在 headless sway 复现：
+    //    同步等两轮会偶发落空，落到 NoKeymap 就整轮重连，起不来）。这里是启动期，
+    //    给 2 秒宽限，每 100ms 一轮 roundtrip；宽限内到了就正常起，过了才交给
+    //    外层重连（重连会重建 grab，见 retry_delay）。
     queue.roundtrip(&mut data).map_err(dispatch_err)?;
-    if data.keyboard.is_none() {
+    for _ in 0..20 {
+        if data.keyboard.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
         queue.roundtrip(&mut data).map_err(dispatch_err)?;
     }
     let Some(_) = data.keyboard.as_ref() else {
