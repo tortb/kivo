@@ -6,13 +6,14 @@
 #
 # 这里安装的是已经过测试的 release 产物（含词库/字体/图标），不重复编译引擎。
 pkgname=rustime
-pkgver=0.2.0
+pkgver=0.4.2
 pkgrel=1
 pkgdesc="Rust 编写的 Linux 中文拼音输入法（Wayland input-method-v2 前端，双胶囊候选窗）"
 arch=('x86_64')
 license=('GPL-3.0-only')
 depends=('dbus' 'wayland' 'libxkbcommon' 'libglvnd')
-optdepends=('noto-fonts-cjk: 不装也行，包内已带 Noto Sans CJK 常规字重')
+optdepends=('noto-fonts-cjk: 不装也行，包内已带 Noto Sans CJK 常规字重'
+            'ibus: GNOME/KDE 下作为输入法框架接入')
 provides=('rustime')
 conflicts=('rustime-git')
 install=rustime.install
@@ -23,7 +24,14 @@ package() {
   local src="$srcdir/rustime-$pkgver-linux-x86_64"
 
   install -Dm755 "$src/bin/ime-frontend-wayland" "$pkgdir/usr/bin/ime-frontend-wayland"
+  install -Dm755 "$src/bin/ime-frontend-ibus" "$pkgdir/usr/bin/ime-frontend-ibus"
   install -Dm755 "$src/bin/ime-settings" "$pkgdir/usr/bin/ime-settings"
+
+  # IBus 组件（tarball 里保留占位符，按 /usr 前缀展开）。
+  install -d "$pkgdir/usr/share/ibus/component"
+  sed -e 's|@EXEC@|/usr/bin/ime-frontend-ibus|g' \
+      -e 's|@DICT@|/usr/share/rustime/zh-rime-ice.ridx|g' \
+      "$src/share/ibus/component/rustime.xml" > "$pkgdir/usr/share/ibus/component/rustime.xml"
 
   install -d "$pkgdir/usr/share/rustime/icons" \
     "$pkgdir/usr/share/rustime/fonts/jetbrains" \

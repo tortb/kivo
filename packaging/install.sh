@@ -29,8 +29,7 @@ echo "安装前缀: $PREFIX"
 install -d "$PREFIX/bin" "$PREFIX/share/rustime/icons" \
   "$PREFIX/share/rustime/fonts/jetbrains" "$PREFIX/share/rustime/fonts/cjk" \
   "$PREFIX/share/licenses/rustime" "$PREFIX/share/doc/rustime"
-install -m755 "$HERE/bin/ime-frontend-wayland" "$PREFIX/bin/"
-install -m755 "$HERE/bin/ime-settings" "$PREFIX/bin/"
+install -m755 "$HERE/bin/ime-frontend-wayland" "$HERE/bin/ime-frontend-ibus" "$HERE/bin/ime-settings" "$PREFIX/bin/"
 install -m644 "$HERE/share/rustime/theme.toml" "$PREFIX/share/rustime/"
 install -m644 "$HERE/share/rustime/zh-rime-ice.ridx" "$PREFIX/share/rustime/"
 install -m644 "$HERE/share/rustime/icons/"*.svg "$PREFIX/share/rustime/icons/"
@@ -38,6 +37,18 @@ install -m644 "$HERE/share/rustime/fonts/jetbrains/"* "$PREFIX/share/rustime/fon
 install -m644 "$HERE/share/rustime/fonts/cjk/"* "$PREFIX/share/rustime/fonts/cjk/"
 install -m644 "$HERE/share/licenses/rustime/"* "$PREFIX/share/licenses/rustime/"
 install -m644 "$HERE/share/doc/rustime/install.md" "$PREFIX/share/doc/rustime/"
+
+# IBus 组件（GNOME/KDE 的输入源入口）。libibus 只扫描编译期固定的
+# /usr/share/ibus/component（用户级目录在其源码里被禁用），所以只有
+# --prefix /usr 的安装才能启用这条通道；~/.local 安装只给提示。
+IBUS_XML=/usr/share/ibus/component/rustime.xml
+if [[ "$PREFIX" == "/usr" ]]; then
+  install -d /usr/share/ibus/component
+  sed -e "s|@EXEC@|$PREFIX/bin/ime-frontend-ibus|g" \
+      -e "s|@DICT@|$PREFIX/share/rustime/zh-rime-ice.ridx|g" \
+      "$HERE/share/ibus/component/rustime.xml" > "$IBUS_XML"
+  echo "已安装 IBus 组件: $IBUS_XML"
+fi
 
 # systemd user unit：tarball 默认装到用户目录，单位放 ~/.config/systemd/user。
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -66,8 +77,21 @@ else
     RUSTIME_ICONS=$PREFIX/share/rustime/icons
     RUSTIME_CJK_FONTS=$PREFIX/share/rustime/fonts/cjk
     RUSTIME_LATIN_FONTS=$PREFIX/share/rustime/fonts/jetbrains
+EOF
+fi
 
-限制：当前前端使用 wlroots 系的 input-method-v2；GNOME/Mutter 与 KWin 不提供该协议，
-详见 $PREFIX/share/doc/rustime/install.md。
+if [[ "$PREFIX" == "/usr" ]]; then
+  cat <<EOF
+
+GNOME / KDE（IBus 通道）：
+  注销重新登录（或重启 ibus-daemon），再到「设置 → 键盘 → 输入源」添加
+  「RustIME 拼音」。单击 Shift 切换中英。候选窗由桌面原生渲染。
+EOF
+else
+  cat <<EOF
+
+GNOME / KDE（IBus 通道）：当前是用户级安装，libibus 不扫描用户组件目录。
+  要启用请改用系统级安装：sudo ./install.sh --prefix /usr
+  或使用发行版安装包（deb / Arch）。
 EOF
 fi

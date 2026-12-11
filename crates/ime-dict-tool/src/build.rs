@@ -625,11 +625,14 @@ fn write_section(out: &mut Vec<u8>, data: &[u8]) -> Section {
     }
 }
 
-/// 一条记录的简拼键（≥2 音节、首字母都是 ASCII、总长 ≤8）。
+/// 一条记录的简拼键（首字母序列：单字 1 个字母、多字词 2..=8 个、总长 ≤8）。
+///
+/// 1 字母键不会进格子（`lattice` 侧显式跳过），只供引擎的单字母候选补池：
+/// 输入 `d` 时按它列出所有 d 开头的高频单字（rime 的单字母习惯）。
 fn initials_of(pool: &[u8], r: &Rec) -> Option<Ini> {
     let key = range(pool, r.key_off, u32::from(r.key_len));
     let n = key.len() / 2;
-    if !(2..=8).contains(&n) {
+    if !(1..=8).contains(&n) {
         return None;
     }
     let mut letters = [0u8; 8];

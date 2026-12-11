@@ -9,7 +9,18 @@ publish.workspace = true
 
 [dependencies]
 ime-core = { path = "../ime-core" }
-# 阶段 9 引入 ibus / zbus 等，选型理由见 docs/phase-9.md。
+ime-config = { path = "../ime-config" }
+# IBus 引擎走 D-Bus。zbus/zvariant 5.13.2/5.9.2 是最后一批 MSRV = 1.85 的版本
+# （6.x 要求 1.89），而 workspace 的 rust-version 是 1.85；升级 zbus 时必须同步
+# 抬 MSRV，不能只改版本号。选型与协议勘察见 docs/phase-4b-ibus.md。
+zbus = { version = "5.13.2", default-features = false, features = ["async-io"] }
+zvariant = "=5.9.2"
+async-io = "2"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# 一致性测试要拿同一按键序列驱动两个前端逐字节比对（tests/consistency.rs）。
+ime-frontend-wayland = { path = "../ime-frontend-wayland" }
 
 [lints]
 workspace = true

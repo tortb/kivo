@@ -6,11 +6,12 @@ Architecture: @ARCH@
 Installed-Size: @SIZE@
 Maintainer: RustIME contributors <noreply@example.invalid>
 Depends: libc6 (>= 2.35), libdbus-1-3, libxkbcommon0, libwayland-client0, libegl1, libgl1
-Recommends: fonts-noto-cjk
-Description: Rust 编写的 Linux 中文拼音输入法（Wayland input-method-v2 前端）
+Recommends: fonts-noto-cjk, ibus
+Description: Rust 编写的 Linux 中文拼音输入法（Wayland / IBus 双前端）
  双胶囊候选窗、深/浅主题、分数缩放、部分上屏、配置热重载。
  词库来自 rime-ice（GPL-3.0），随包分发。
  .
- 当前前端适用于提供 zwp_input_method_manager_v2 的合成器（sway / Hyprland /
- niri / river 等 wlroots 系）。GNOME/Mutter 与 KWin 不提供该协议，
+ wlroots 系合成器（sway / Hyprland / niri / river）使用
+ zwp_input_method_manager_v2 原生候选窗；GNOME / KDE 通过 IBus 引擎接入
+ （重新登录后在「设置 → 键盘 → 输入源」添加「RustIME 拼音」）。
  启用步骤与限制见 /usr/share/doc/rustime/install.md。

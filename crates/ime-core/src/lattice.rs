@@ -522,6 +522,12 @@ impl Lattice {
             // 放在音节循环**之后**、两区各自纯追加 ⇒ 增量与重建的到达顺序仍然都是终点升序。
             if self.initials {
                 for back in 1..=MAX_INITIALS_KEY_BYTES.min(end) {
+                    // 1 字母简拼键只供候选层补池（`engine_impl::refresh` 的单字母分支）。
+                    // 一旦在这里建边，`n` 的简拼边会一直活到 `ni` 里，把「你」的 span
+                    // 记成 1：空格只上屏「你」、残留 "i"，已签字的 ni→你 被打破。
+                    if back == 1 {
+                        continue;
+                    }
                     let p = end - back;
                     let key = &buf[p..end];
                     if !key.iter().all(u8::is_ascii_lowercase) {
@@ -815,7 +821,7 @@ impl Lattice {
 }
 
 /// 这段字节恰好是一个音节吗；不是（含跨半字节的多字节字符）返回 `None`。
-fn syllable_of(bytes: &[u8]) -> Option<SylId> {
+pub(crate) fn syllable_of(bytes: &[u8]) -> Option<SylId> {
     let text = core::str::from_utf8(bytes).ok()?;
     syllable::id_of(text)
 }

@@ -33,19 +33,22 @@ DICT="build/zh-rime-ice.ridx"
 }
 
 if [[ "${1:-}" != "--skip-build" ]]; then
-  cargo build --release -p ime-frontend-wayland -p ime-settings
+  cargo build --release -p ime-frontend-wayland -p ime-frontend-ibus -p ime-settings
 fi
-for bin in ime-frontend-wayland ime-settings; do
+for bin in ime-frontend-wayland ime-frontend-ibus ime-settings; do
   [[ -x "target/release/$bin" ]] || { echo "缺少 target/release/$bin" >&2; exit 1; }
 done
 
 rm -rf "$ROOT" "$DIST/deb-root" "$DIST"/rustime_*.deb "$DIST"/rustime-*.tar.gz
-mkdir -p "$ROOT"/{bin,lib/systemd/user,share/rustime/{icons,fonts/{jetbrains,cjk}},share/licenses/rustime,share/doc/rustime}
+mkdir -p "$ROOT"/{bin,lib/systemd/user,share/rustime/{icons,fonts/{jetbrains,cjk}},share/ibus/component,share/licenses/rustime,share/doc/rustime}
 
-install -m755 target/release/ime-frontend-wayland target/release/ime-settings "$ROOT/bin/"
+install -m755 target/release/ime-frontend-wayland target/release/ime-frontend-ibus target/release/ime-settings "$ROOT/bin/"
 if command -v strip >/dev/null 2>&1; then
   strip --strip-unneeded "$ROOT/bin/"*
 fi
+# tarball 里的组件 XML 保留 @EXEC@/@DICT@ 占位，install.sh 按用户前缀展开
+# （系统前缀 /usr 时才会真正装进 ibus 的组件目录，见 install.sh 里的说明）。
+sed "s|@VERSION@|$VERSION|g" packaging/ibus/rustime.xml.in > "$ROOT/share/ibus/component/rustime.xml"
 install -m644 assets/themes/theme.toml "$ROOT/share/rustime/"
 install -m644 "$DICT" "$ROOT/share/rustime/"
 install -m644 assets/icons/*.svg "$ROOT/share/rustime/icons/"
@@ -73,6 +76,12 @@ cp -a "$ROOT/bin/"* "$DEB/usr/bin/"
 mkdir -p "$DEB/usr/share/rustime"
 cp -a "$ROOT/share/rustime/"* "$DEB/usr/share/rustime/"
 sed 's|@PREFIX@|/usr|g' packaging/systemd/rust-ime.service > "$DEB/usr/lib/systemd/user/rust-ime.service"
+# IBus 组件：deb/Arch 里所有路径都在 /usr 下，直接展开成最终文件。
+install -d "$DEB/usr/share/ibus/component"
+sed -e "s|@EXEC@|/usr/bin/ime-frontend-ibus|g" \
+    -e "s|@DICT@|/usr/share/rustime/zh-rime-ice.ridx|g" \
+    -e "s|@VERSION@|$VERSION|g" packaging/ibus/rustime.xml.in \
+  > "$DEB/usr/share/ibus/component/rustime.xml"
 cp -a "$ROOT/share/licenses/rustime/"* "$DEB/usr/share/licenses/rustime/"
 cp docs/install.md "$DEB/usr/share/doc/rustime/"
 gzip -9 -c CHANGELOG.md > "$DEB/usr/share/doc/rustime/changelog.gz"
@@ -84,9 +93,12 @@ sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$ARCH_DEB/" -e "s/@SIZE@/$SIZE_KB/" 
 cat > "$DEB/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-# 只刷新 user manager 的 unit 缓存；不擅自启用（GNOME/KDE 不支持 input-method-v2）。
+# 只刷新 user manager 的 unit 缓存；不擅自启用（只有支持 input-method-v2 的会话用它）。
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --global daemon-reload 2>/dev/null || true
+fi
+if [ -f /usr/share/ibus/component/rustime.xml ]; then
+  echo "IBus 组件已安装：GNOME/KDE 重新登录后，在「设置 → 键盘 → 输入源」添加「RustIME 拼音」。"
 fi
 echo "RustIME 已安装。启用步骤见 /usr/share/doc/rustime/install.md"
 exit 0

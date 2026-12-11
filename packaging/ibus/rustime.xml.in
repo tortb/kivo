@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RustIME 的 IBus 组件描述（安装到 /usr/share/ibus/component/rustime.xml）。
+
+     内置的三个占位符由打包或安装脚本展开，分别指向前端可执行文件、
+     词库的绝对路径与包版本号。tarball 里保留前两个，安装时按前缀展开。
+
+     引擎元数据不在这里写死：daemon 解析本文件时执行 engines 的 exec 命令
+     （ime-frontend-ibus 加 xml 参数）取 engines 片段，动态与静态两条注册
+     路径共用 crates/ime-frontend-ibus/src/lib.rs 的 engines_xml 一个事实来源。
+     exec 不带总线地址：引擎进程经地址文件自行发现 daemon（service.rs）。 -->
+<component>
+    <name>org.freedesktop.IBus.RustIME</name>
+    <description>RustIME 拼音输入法</description>
+    <exec>@EXEC@ --ibus --dict @DICT@</exec>
+    <version>@VERSION@</version>
+    <author>RustIME</author>
+    <license>GPL-3.0-only</license>
+    <engines exec="@EXEC@ --xml"/>
+</component>

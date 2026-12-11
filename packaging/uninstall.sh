@@ -17,6 +17,10 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload 2>/dev/null || true
 fi
 
-rm -f "$PREFIX/bin/ime-frontend-wayland" "$PREFIX/bin/ime-settings"
+rm -f "$PREFIX/bin/ime-frontend-wayland" "$PREFIX/bin/ime-frontend-ibus" "$PREFIX/bin/ime-settings"
 rm -rf "$PREFIX/share/rustime" "$PREFIX/share/licenses/rustime" "$PREFIX/share/doc/rustime"
+if [[ "$PREFIX" == "/usr" ]]; then
+  rm -f /usr/share/ibus/component/rustime.xml
+  echo "IBus 组件已移除：注销重新登录（或重启 ibus-daemon）后输入源列表里不再出现 RustIME。"
+fi
 echo "已卸载（前缀 $PREFIX）。用户配置 ~/.config/rustime/theme.toml 保留未动。"

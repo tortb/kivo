@@ -36,7 +36,7 @@ use crate::dict::Dict;
 use crate::engine::{ImeEngine, InputMode};
 use crate::fuzzy::FuzzyTable;
 use crate::input::{Arrow, BareModifier, Key, KeyEvent};
-use crate::lattice::{Lattice, MAX_EDGES_PER_POS, MAX_INPUT_BYTES};
+use crate::lattice::{syllable_of, Lattice, MAX_EDGES_PER_POS, MAX_INPUT_BYTES};
 use crate::output::{EngineOutput, Preedit};
 use crate::prefix::KeyPrefixes;
 use crate::score::{NoContext, Score};
@@ -126,7 +126,10 @@ impl Ranked {
         }
         let full = self.len >= MAX_CANDIDATES;
         let cap = if full { MAX_CANDIDATES } else { self.len };
-        if full && weight >= self.weights[MAX_CANDIDATES - 1] {
+        // 满池时连"和末位一样差"的也不要：`i` 从 cap 起向上找位，
+        // 权重不大于末位就没有容身处（早先只挡了 `>=`，漏了更小的那种，
+        // 插入下标会顶到数组外——单音节补池把池子喂满后它才暴露）。
+        if full && weight <= self.weights[MAX_CANDIDATES - 1] {
             return;
         }
         let mut i = cap;
@@ -417,10 +420,24 @@ impl PinyinEngine<'_> {
     ///
     /// 返回值一律带上当前组合：这些键**不改变**状态，但前端需要重新拿到一份真实
     /// 的 preedit/候选，否则一个 `consumed_noop`（preedit 为空）会把还在组合的拼音擦掉。
+    ///
+    /// 单击 Shift 切中英时，挂着的组合必须当场了结：已敲的拼音**原样上屏**
+    /// （rime 惯例，不吞键）。否则切到英文后字母键全部直通，preedit 再也没有
+    /// 清理时机，拼音会一直卡在屏幕上。
     fn on_release(&mut self, ev: KeyEvent) -> EngineOutput {
         if matches!(ev.key, Key::BareModifier(BareModifier::Shift)) && self.shift_alone {
             self.shift_alone = false;
             self.chinese_mode = !self.chinese_mode;
+            if !self.input.is_empty() {
+                let raw = self.input.as_str().to_owned();
+                self.reset();
+                return EngineOutput {
+                    consumed: true,
+                    preedit: Preedit::EMPTY,
+                    candidates: CandidatePage::EMPTY,
+                    commit: Some(raw),
+                };
+            }
         }
         self.composition_output(true)
     }
@@ -804,6 +821,40 @@ impl PinyinEngine<'_> {
                 self.phrases.insert(cand, span_end, edge.weight);
             } else {
                 self.singles.insert(cand, span_end, edge.weight);
+            }
+        }
+        // —— 单音节整串（`yi`/`shi`/`zhong`…）：格子每个跨度只收前
+        // `MAX_EDGES_PER_SPAN` 条词条，958 条同音字只剩 7 条可见、一页都翻不满。
+        // 这里直接按音节块把同音词条补进候选池——只动候选展示，不动格子与搜索，
+        // 已签字的整句路径逐字节不变。
+        if !self.input.as_bytes().contains(&b'\'') {
+            if let Some(id) = syllable_of(&local[..n]) {
+                if let Some(block) = self.dict.block(&[id]) {
+                    let comment = core::str::from_utf8(&local[..n]).unwrap_or("");
+                    let span_end = u32::try_from(n).expect("容量在 u32 内");
+                    for entry in block.iter().take(MAX_CANDIDATES - 1) {
+                        if entry.syllable_count() != 1 {
+                            continue;
+                        }
+                        let cand = Candidate::new(entry.text, comment, CandidateKind::SingleChar);
+                        self.singles.insert(cand, span_end, entry.weight);
+                    }
+                }
+            }
+        }
+        // —— 单字母（`d`）：rime 的单字母行为是直接列出该首字母的高频单字。
+        // 1 字母简拼键不进格子（见 `lattice::Lattice::extend` 里的跳过注释），
+        // 在候选层查引用区补池，按权重降序，可逐页翻。
+        if n == 1 && local[0].is_ascii_lowercase() {
+            if let Some(entries) = self.dict.initials_entries(&local[..1]) {
+                let comment = core::str::from_utf8(&local[..1]).unwrap_or("");
+                for entry in entries.take(MAX_CANDIDATES - 1) {
+                    if entry.syllable_count() != 1 {
+                        continue;
+                    }
+                    let cand = Candidate::new(entry.text, comment, CandidateKind::SingleChar);
+                    self.singles.insert(cand, 1, entry.weight);
+                }
             }
         }
         self.pool.append_ranked(&self.phrases, sentence);
