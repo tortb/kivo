@@ -19,7 +19,7 @@ const USAGE: &str = "用法:\n  \
      ime-frontend-ibus --ibus [--dict <词库.ridx>] [--address <ibus 地址>]\n  \
      ime-frontend-ibus --check [--dict <词库.ridx>]\n  \
      ime-frontend-ibus --xml\n\
-     词库不设时用 RUST_IME_DICT，再退回开发默认（GNOME 里由组件 XML 传入）。\n\
+     词库不设时用 KIVO_DICT，再退回开发默认（GNOME 里由组件 XML 传入）。\n\
      --address 不设时按 IBUS_ADDRESS → 地址文件 的顺序自动发现。";
 
 /// 一次运行要做的动作。
@@ -82,7 +82,7 @@ fn set_mode(slot: &mut Option<Mode>, mode: Mode) -> Result<(), String> {
 fn dict_path(args: &Args) -> PathBuf {
     args.dict
         .clone()
-        .or_else(|| std::env::var_os("RUST_IME_DICT").map(PathBuf::from))
+        .or_else(|| std::env::var_os("KIVO_DICT").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEV_DEFAULT_DICT))
 }
 

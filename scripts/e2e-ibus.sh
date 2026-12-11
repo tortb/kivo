@@ -19,7 +19,7 @@ python3 -c 'import gi; gi.require_version("Gio", "2.0"); from gi.repository impo
 DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
 [[ -f "$DICT" ]] || { echo "缺少词库 $DICT" >&2; exit 77; }
 
-NAME=rustime-ibus-$$
+NAME=kivo-ibus-$$
 RT="/tmp/$NAME"
 ADDR="unix:path=$RT/bus"
 LOG="build/e2e/ibus"
@@ -31,14 +31,14 @@ unset IBUS_ADDRESS
 cargo build -q -p ime-frontend-ibus || exit 1
 EXE="$PWD/target/debug/ime-frontend-ibus"
 
-cat > "$RT/component/rustime.xml" <<EOF
+cat > "$RT/component/kivo.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-    <name>org.freedesktop.IBus.RustIME</name>
-    <description>RustIME 拼音输入法（e2e）</description>
+    <name>org.freedesktop.IBus.Kivo</name>
+    <description>Kivo 拼音输入法（e2e）</description>
     <exec>$EXE --ibus --dict $PWD/$DICT --address $ADDR</exec>
     <version>e2e</version>
-    <author>RustIME</author>
+    <author>Kivo</author>
     <license>GPL-3.0-only</license>
     <engines exec="$EXE --xml"/>
 </component>
@@ -122,7 +122,7 @@ def press(ctx, keyval):
     return call(BUS, ctx, CTX_IFACE, "ProcessKeyEvent",
                 GLib.Variant("(uuu)", (keyval, 0, 0))).unpack()[0]
 
-call(BUS, ROOT, BUS, "SetGlobalEngine", GLib.Variant("(s)", ("rustime",)))
+call(BUS, ROOT, BUS, "SetGlobalEngine", GLib.Variant("(s)", ("kivo",)))
 
 # 第一段：键盘输入 n i 空格 → 候选表 + 上屏「你」。
 ctx = open_context("e2e-typing")
@@ -138,8 +138,10 @@ ok("n" in preedits and "ni" in preedits, f"preedit 经过 n / ni（实际 {preed
 ok(preedits[-1:] == [""], f"上屏后 preedit 清空（实际 {preedits}）")
 pages = rec.lookups()
 shown = [items for (items, visible) in pages if visible]
-ok(bool(shown) and shown[0][:1] == ["\u4f60"] and len(shown[0]) == 8,
-   f"候选表首条 == 你 且一页 8 条（实际 {shown[:1]}）")
+# shown 的最后一项是敲完 n i 的候选表（0.4.1 起单字母 n 也有候选，
+# 第一项是 "n" 的页，不能拿来断言 "ni" 的首选）。
+ok(bool(shown) and shown[-1][:1] == ["\u4f60"] and len(shown[-1]) == 8,
+   f"候选表首条 == 你 且一页 8 条（实际 {shown[-1:]}）")
 ok([visible for (_items, visible) in pages][-1:] == [False],
    "上屏后候选表隐藏")
 

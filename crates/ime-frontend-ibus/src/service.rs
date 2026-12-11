@@ -4,12 +4,12 @@
 //!
 //! 1. 连上 bus 地址（`IBUS_ADDRESS`，否则地址文件）；
 //! 2. 在 `/org/freedesktop/IBus/Factory` 挂 `org.freedesktop.IBus.Factory`；
-//! 3. `RequestName("org.freedesktop.IBus.RustIME")`——daemon 按组件名监听
+//! 3. `RequestName("org.freedesktop.IBus.Kivo")`——daemon 按组件名监听
 //!    `NameOwnerChanged`，名字出现才会给组件建 factory proxy；
 //! 4. `RegisterComponent`：没装组件 XML 的手工联调靠它让 daemon 认识引擎；
 //!    装了 XML 也不冲突（`GetEngines` 只读 `engine_table`，动态注册不动它）。
 //!
-//! 之后 daemon 每要一个输入上下文就调一次 `Factory.CreateEngine("rustime")`，
+//! 之后 daemon 每要一个输入上下文就调一次 `Factory.CreateEngine("kivo")`，
 //! 我们在 `/org/freedesktop/IBus/Engine/<id>` 同时挂 Engine 与 Service 两个接口；
 //! daemon 不再需要时调 `Service.Destroy` 把两者摘掉（zbus 连路径一起回收）。
 //!
@@ -494,7 +494,7 @@ impl EngineIface {
 
     fn property_hide(&self, _name: &str) {}
 
-    /// 手写输入：RustIme 不支持，收下坐标丢弃。
+    /// 手写输入：Kivo 不支持，收下坐标丢弃。
     fn process_hand_writing_event(&self, _coordinates: Vec<f64>) {}
 
     fn cancel_hand_writing(&self, _n_strokes: u32) {}
@@ -589,7 +589,7 @@ fn exe_command() -> String {
 
 /// `RegisterComponent`：没有组件 XML 时也能让 daemon 认出引擎。
 async fn register_component(connection: &Connection) -> Result<(), String> {
-    let component = IbusComponent::rustime(
+    let component = IbusComponent::kivo(
         crate::VERSION,
         &format!("{} --ibus", exe_command()),
         &crate::setup_command().unwrap_or_default(),

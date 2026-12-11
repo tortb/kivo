@@ -3,7 +3,7 @@
 //! 本 crate 分两层：
 //!
 //! * [`SettingsModel`]：纯配置读写（保存是「临时文件 + rename」的原子替换），可在无窗口环境测试。
-//! * 用户词典文件：`~/.local/share/rustime/user.dict.tsv`，一行 `词<TAB>拼音<TAB>权重`。
+//! * 用户词典文件：`~/.local/share/kivo/user.dict.tsv`，一行 `词<TAB>拼音<TAB>权重`。
 //!   本进程只做查看/增删/导入导出；排序学习在阶段 5 接进引擎。
 //!
 //! 硬约束：本进程**不链接引擎热路径**，只读写配置与词典文件；输入法主进程靠 mtime 热重载。
@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 use ime_config::{Config, CONFIG_VERSION};
 
-/// 设置进程写入的配置文件名（位于 `$XDG_CONFIG_HOME/rustime/`）。
+/// 设置进程写入的配置文件名（位于 `$XDG_CONFIG_HOME/kivo/`）。
 pub const CONFIG_FILE_NAME: &str = "theme.toml";
 
-/// 用户词典文件名（位于 `$XDG_DATA_HOME/rustime/`）。
+/// 用户词典文件名（位于 `$XDG_DATA_HOME/kivo/`）。
 pub const USER_DICT_FILE_NAME: &str = "user.dict.tsv";
 
 /// 一次配置加载的结果；失败时 `config` 是内置默认，`error` 给界面显示。
@@ -134,10 +134,10 @@ pub struct DictInfo {
     pub bytes: u64,
 }
 
-/// 找内置词库：`RUST_IME_DICT` → 安装前缀 → 开发树。
+/// 找内置词库：`KIVO_DICT` → 安装前缀 → 开发树。
 #[must_use]
 pub fn builtin_dict_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUST_IME_DICT") {
+    if let Some(path) = std::env::var_os("KIVO_DICT") {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Some(path);
@@ -147,7 +147,7 @@ pub fn builtin_dict_path() -> Option<PathBuf> {
         return Some(share);
     }
     for candidate in [
-        "/usr/share/rustime/zh-rime-ice.ridx",
+        "/usr/share/kivo/zh-rime-ice.ridx",
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/zh-rime-ice.ridx"),
     ] {
         let path = PathBuf::from(candidate);
@@ -171,14 +171,14 @@ pub fn builtin_dict_info() -> Option<DictInfo> {
     })
 }
 
-/// 用户词典路径（`$XDG_DATA_HOME/rustime/user.dict.tsv`）。
+/// 用户词典路径（`$XDG_DATA_HOME/kivo/user.dict.tsv`）。
 #[must_use]
 pub fn user_dict_path() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("rustime")
+        .join("kivo")
         .join(USER_DICT_FILE_NAME)
 }
 
@@ -274,7 +274,7 @@ pub fn save_user_dict(path: &Path, words: &[UserWord]) -> Result<(), String> {
         .ok_or_else(|| format!("词典路径没有父目录: {}", path.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("建不了词典目录 {}: {e}", parent.display()))?;
-    let mut text = String::from("# RustIme 用户词典：词<TAB>拼音<TAB>权重\n");
+    let mut text = String::from("# Kivo 用户词典：词<TAB>拼音<TAB>权重\n");
     for word in words {
         text.push_str(&word.to_line());
     }
@@ -351,8 +351,7 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("rustime-settings-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kivo-settings-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

@@ -1,0 +1,28 @@
+[Unit]
+Description=Kivo 拼音输入法（Wayland input-method-v2 前端）
+Documentation=file://@PREFIX@/share/doc/kivo/install.md
+PartOf=graphical-session.target
+After=graphical-session.target
+BindsTo=graphical-session.target
+# 崩溃重启限频：60 秒内最多 5 次，超过就停在 failed，交给用户/系统判断。
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# 词库、主题、字体、图标都走安装前缀；tarball 解到 ~/.local 时也成立。
+Environment=KIVO_DICT=@PREFIX@/share/kivo/zh-rime-ice.ridx
+Environment=KIVO_CONFIG=@PREFIX@/share/kivo/theme.toml
+Environment=KIVO_ICONS=@PREFIX@/share/kivo/icons
+Environment=KIVO_CJK_FONTS=@PREFIX@/share/kivo/fonts/cjk
+Environment=KIVO_LATIN_FONTS=@PREFIX@/share/kivo/fonts/jetbrains
+Environment=KIVO_SETTINGS=@PREFIX@/bin/ime-settings
+ExecStart=@PREFIX@/bin/ime-frontend-wayland --dict @PREFIX@/share/kivo/zh-rime-ice.ridx
+# 进程自己先退避重连；走到 systemd 的重启说明它已经放弃了。
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=graphical-session.target

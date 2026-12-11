@@ -1,4 +1,4 @@
-# Rust IME —— Linux 中文拼音输入法（Rust，Wayland / IBus 双前端）
+# Kivo —— Linux 中文拼音输入法（Rust，Wayland / IBus 双前端）
 
 以**使用体验**为第一优先级的 Linux 中文拼音输入法：Rust 实现，原生 Wayland，
 GNOME / KDE 经 IBus 接入，词库基于 [rime-ice](https://github.com/iDvel/rime-ice)，
@@ -22,7 +22,7 @@ GNOME / KDE 经 IBus 接入，词库基于 [rime-ice](https://github.com/iDvel/r
 * sway / Hyprland / niri / river 等提供 `zwp_input_method_manager_v2` 的
   wlroots 系合成器——Wayland 前端，自绘双胶囊候选窗。
 * GNOME（以及 KDE）——IBus 引擎，候选由桌面原生渲染，GNOME 设置里
-  添加「RustIME 拼音」即可；单击 Shift 切中英。
+  添加「Kivo 拼音」即可；单击 Shift 切中英。
   X11 暂无前端。
 
 ## 快速开始（开发）
@@ -39,7 +39,7 @@ cargo run -p ime-preview -- --bench 20000 --scale 2    # 渲染 P50/P99
 # 2b) 图形设置（独立进程；保存后输入法热重载）
 cargo run -p ime-settings
 # 无显示环境可只验证窗口与截图：
-# RUSTIME_SETTINGS_SCREENSHOT=/tmp/settings.png ...（需要合成器）
+# KIVO_SETTINGS_SCREENSHOT=/tmp/settings.png ...（需要合成器）
 
 # 3) 真机：在 sway/Hyprland 会话里
 cargo run -p ime-frontend-wayland -- --dict build/zh-rime-ice.ridx
@@ -56,8 +56,8 @@ scripts/e2e-launch-reliability.sh  # keymap 迟到竞态回归：反复冷启动
 ## 主题与配置
 
 默认 `assets/themes/theme.toml`，装到系统中后读
-`/usr/share/rustime/theme.toml`；用户覆盖写
-`~/.config/rustime/theme.toml`（或 `RUSTIME_CONFIG`）。
+`/usr/share/kivo/theme.toml`；用户覆盖写
+`~/.config/kivo/theme.toml`（或 `KIVO_CONFIG`）。
 改完保存即热重载；`ui.color_scheme = "auto"` 跟随 xdg-desktop-portal。
 完整字段与排障见 [`docs/install.md`](docs/install.md)。
 
@@ -107,4 +107,4 @@ scripts/e2e-launch-reliability.sh  冷启动可靠性回归（keymap 竞态）
   感谢 iDvel 及所有贡献者；感谢 RIME / 佛振 设计的词库格式与工程实践。
 - 中文随包字体为 Noto Sans CJK（= Source Han Sans 同源字形），拉丁为 JetBrains Mono，
   均为 SIL OFL 1.1；许可全文随包放在 `assets/fonts/` 与安装目录
-  `/usr/share/licenses/rustime/`。
+  `/usr/share/licenses/kivo/`。

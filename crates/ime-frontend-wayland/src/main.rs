@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ime_frontend_wayland::loop_;
 
 /// 开发期默认词库（跟 `scripts/ci.sh`、黄金集同一个产物），装到系统里之后由
-/// `--dict` 或 `RUST_IME_DICT` 指定。
+/// `--dict` 或 `KIVO_DICT` 指定。
 const DEV_DEFAULT_DICT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/zh-rime-ice.ridx");
 
 fn dict_path_from_args() -> Result<PathBuf, String> {
@@ -28,7 +28,7 @@ fn dict_path_from_args() -> Result<PathBuf, String> {
         Some("--help") | Some("-h") => Err(String::new()),
         Some(other) => Err(format!("不认识的参数: {other}")),
         None => {
-            if let Ok(from_env) = std::env::var("RUST_IME_DICT") {
+            if let Ok(from_env) = std::env::var("KIVO_DICT") {
                 return Ok(PathBuf::from(from_env));
             }
             Ok(PathBuf::from(DEV_DEFAULT_DICT))
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
             }
             eprintln!(
                 "用法: ime-frontend-wayland [--dict <词库.ridx>]\n\
-                 不设时用 RUST_IME_DICT，再退回开发默认 {DEV_DEFAULT_DICT}"
+                 不设时用 KIVO_DICT，再退回开发默认 {DEV_DEFAULT_DICT}"
             );
             return ExitCode::from(2);
         }

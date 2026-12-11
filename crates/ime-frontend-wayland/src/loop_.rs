@@ -292,7 +292,7 @@ pub struct Frontend {
     dirty: bool,
     /// 候选窗当前是否挂在屏上（unmap 时置 false，避免重复 attach(None)）。
     popup_visible: bool,
-    /// 上一帧的耗时（微秒），`RUST_IME_TRACE=1` 时打到 stderr。
+    /// 上一帧的耗时（微秒），`KIVO_TRACE=1` 时打到 stderr。
     last_frame_us: u64,
     /// keymap 原文的 fd + 长度：`virtual-keyboard` 明写"发 `key` 之前必须先 `keymap`"，
     /// 而那个 fd 已经被我们读成字符串了，所以留一份 `File`（`as_fd()` 可借）+ size。
@@ -600,9 +600,9 @@ impl Frontend {
     }
 
     fn keyboard_hook(&mut self) {
-        let Ok(command) = std::env::var("RUSTIME_KEYBOARD") else {
+        let Ok(command) = std::env::var("KIVO_KEYBOARD") else {
             eprintln!(
-                "软键盘：hook 已触发（完整功能不在本次范围，可设 RUSTIME_KEYBOARD 指向键盘程序）"
+                "软键盘：hook 已触发（完整功能不在本次范围，可设 KIVO_KEYBOARD 指向键盘程序）"
             );
             return;
         };
@@ -612,7 +612,7 @@ impl Frontend {
     }
 
     fn settings_hook(&mut self) {
-        let command = std::env::var("RUSTIME_SETTINGS").unwrap_or_else(|_| "ime-settings".into());
+        let command = std::env::var("KIVO_SETTINGS").unwrap_or_else(|_| "ime-settings".into());
         if let Err(e) = std::process::Command::new(&command).spawn() {
             eprintln!("设置界面起不来（{command}）: {e}");
         }
@@ -1743,13 +1743,13 @@ pub fn retry_delay(consecutive_failures: u32) -> Option<Duration> {
 
 /// 随包图标目录：用户覆盖 → 安装路径 → 开发树。
 fn icons_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTIME_ICONS") {
+    if let Some(path) = std::env::var_os("KIVO_ICONS") {
         let path = PathBuf::from(path);
         if path.is_dir() {
             return Some(path);
         }
     }
-    let installed = PathBuf::from("/usr/share/rustime/icons");
+    let installed = PathBuf::from("/usr/share/kivo/icons");
     if installed.is_dir() {
         return Some(installed);
     }
@@ -1759,13 +1759,13 @@ fn icons_dir() -> Option<PathBuf> {
 
 /// 随包中文字体目录：用户覆盖 → 安装路径 → 开发树。
 fn cjk_font_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTIME_CJK_FONTS") {
+    if let Some(path) = std::env::var_os("KIVO_CJK_FONTS") {
         let path = PathBuf::from(path);
         if path.is_dir() {
             return Some(path);
         }
     }
-    let installed = PathBuf::from("/usr/share/rustime/fonts/cjk");
+    let installed = PathBuf::from("/usr/share/kivo/fonts/cjk");
     if installed.is_dir() {
         return Some(installed);
     }
@@ -1781,13 +1781,13 @@ fn cjk_font_dir() -> Option<PathBuf> {
 
 /// 随包拉丁字体目录：用户覆盖 → 安装路径 → 开发树。
 fn latin_font_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTIME_LATIN_FONTS") {
+    if let Some(path) = std::env::var_os("KIVO_LATIN_FONTS") {
         let path = PathBuf::from(path);
         if path.is_dir() {
             return Some(path);
         }
     }
-    let installed = PathBuf::from("/usr/share/rustime/fonts/jetbrains");
+    let installed = PathBuf::from("/usr/share/kivo/fonts/jetbrains");
     if installed.is_dir() {
         return Some(installed);
     }

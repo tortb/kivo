@@ -13,7 +13,7 @@ pkg-config --exists gtk+-3.0 || { echo "缺少 gtk+-3.0 开发库" >&2; exit 77;
 DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
 [[ -f "$DICT" ]] || { echo "缺少词库 $DICT" >&2; exit 77; }
 
-NAME=rustime-gtk-$$
+NAME=kivo-gtk-$$
 RT="/tmp/$NAME"
 LOG="build/e2e/gtk"
 rm -rf "$RT"; mkdir -p "$RT" "$LOG"; chmod 700 "$RT"
@@ -51,12 +51,12 @@ for _ in $(seq 1 50); do grep -q ready "$LOG/vkbd.log" 2>/dev/null && break; sle
 grep -q ready "$LOG/vkbd.log" || { echo "虚拟键盘没就绪"; exit 1; }
 
 # 先起输入法，再起 GTK 应用，保证应用 enable text-input 时 IME 已经在。
-RUST_IME_DICT="$PWD/$DICT" \
-RUSTIME_CONFIG="$RT/theme.toml" \
-RUSTIME_ICONS="$PWD/assets/icons" \
-RUSTIME_CJK_FONTS="$PWD/assets/fonts/cjk" \
-RUSTIME_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" \
-RUST_IME_TRACE=1 \
+KIVO_DICT="$PWD/$DICT" \
+KIVO_CONFIG="$RT/theme.toml" \
+KIVO_ICONS="$PWD/assets/icons" \
+KIVO_CJK_FONTS="$PWD/assets/fonts/cjk" \
+KIVO_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" \
+KIVO_TRACE=1 \
 ./target/release/ime-frontend-wayland --dict "$PWD/$DICT" > "$LOG/ime.log" 2>&1 & IME_PID=$!
 sleep 1.5
 kill -0 $IME_PID 2>/dev/null || { echo "输入法退出："; cat "$LOG/ime.log"; exit 1; }

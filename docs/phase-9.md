@@ -71,7 +71,7 @@
 4. 前端：事件批末只画最新一帧；相同像素不提交；`wl_shm` 双缓冲 + damage；出现/高亮动效由定时器驱动。
 5. 缩放：`wp_fractional_scale_v1` 给建议倍率，`wp_viewporter` 把物理缓冲缩回逻辑尺寸。
 6. 交互：候选/翻页/语言/键盘/设置按钮全部做命中测试；鼠标点击合成语义按键，不碰键盘焦点。
-7. 配置：XDG 路径 + `RUSTIME_CONFIG`；portal `color-scheme` 订阅；mtime 轮询热重载。
+7. 配置：XDG 路径 + `KIVO_CONFIG`；portal `color-scheme` 订阅；mtime 轮询热重载。
 8. 打包：tarball + Arch PKGBUILD + Debian `.deb`；字体/图标/SVG/词库/许可全部随包。
 
 ## 4. 交付文件
@@ -102,7 +102,7 @@
 * 深色：底 `#1E263C C7` / 候选条 `#1A2133 CC`，高亮 `#2B4FC8 → #3B63E0`；
   浅色：底 `#FFFFFF B8` / 候选条 `#FFFCFF B0`，高亮 `#F0648F → #F47AA0`。
 * 投影为预模糊九宫格缓存（blur 12 逻辑 px、dy 4）。
-* 品牌/箭头/键盘/齿轮全部是 SVG，在 `assets/icons/` 可替换（`RUSTIME_ICONS` 覆盖）。
+* 品牌/箭头/键盘/齿轮全部是 SVG，在 `assets/icons/` 可替换（`KIVO_ICONS` 覆盖）。
 * 预览程序输出到 `docs/preview/`；与参考图并排的对比图：
   `compare-dark.png` / `compare-light.png`。
 
@@ -119,7 +119,7 @@
 | Shift 单击中英切换 | engine + `mode()` 到 UI | 单测 + 状态机测试 + E2E 第 5 步（英文 `abc` 原样上屏） |
 | 部分上屏 | engine `consume_prefix` + `ImState::committed` | 单测 + E2E（`你好` + 剩余 `hao`） |
 | 鼠标悬停/点击/滚轮 | `layout.hit` + `wl_pointer` → 合成按键 | E2E 4/4：`examples/vptr` 虚拟指针悬停第 2 项、点击上屏 `拟好` 且焦点仍在 foot、滚轮翻页后数字 1 上屏 `倪`（部分上屏） |
-| 软键盘按钮 | hook（`RUSTIME_KEYBOARD`） | 仅触发日志/启动命令 |
+| 软键盘按钮 | hook（`KIVO_KEYBOARD`） | 仅触发日志/启动命令 |
 | 设置按钮 | 启动 `ime-settings`（生成/打开 theme.toml） | 已实现 fallback，GUI 未做 |
 
 ### 5.3 防抖 / 防闪 / 动效
@@ -140,8 +140,8 @@
 
 ### 5.5 主题 / 配置
 
-* 顺序：`RUSTIME_CONFIG` → `$XDG_CONFIG_HOME/rustime/theme.toml` → `/etc/rustime/theme.toml`
-  → `/usr/share/rustime/theme.toml` → 开发树。
+* 顺序：`KIVO_CONFIG` → `$XDG_CONFIG_HOME/kivo/theme.toml` → `/etc/kivo/theme.toml`
+  → `/usr/share/kivo/theme.toml` → 开发树。
 * `color_scheme = auto` 读 xdg-desktop-portal（本机实测返回 `1` = 深色）；
   后台线程订阅 `SettingChanged`，运行时切换。
 * 文件 mtime 每秒最多检查一次；改完保存后下一次 tick 换主题，不重启进程。
@@ -199,4 +199,4 @@
   **真实鼠标硬件、GNOME/KDE 下的指针行为未验**。脚本命中坐标按当前布局写死，
   布局 token 改动后需同步调整。
 * 设置 GUI：仍是阶段 8 的范围；当前 `ime-settings` 生成并打开 `theme.toml`。
-* 软键盘：只有按钮与 `RUSTIME_KEYBOARD` hook。
+* 软键盘：只有按钮与 `KIVO_KEYBOARD` hook。

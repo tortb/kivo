@@ -12,26 +12,26 @@
 | X11 | — | 本版本没有 X11 前端 |
 
 IBus 前端（`ime-frontend-ibus`）随 deb / Arch / `install.sh --prefix /usr`
-装到 `/usr/share/ibus/component/rustime.xml`，GNOME 设置里即可添加
-「RustIME 拼音」。单击 Shift 切换中英。
+装到 `/usr/share/ibus/component/kivo.xml`，GNOME 设置里即可添加
+「Kivo 拼音」。单击 Shift 切换中英。
 
 ## 2. 安装
 
 ### 2.1 通用 tarball
 
 ```sh
-tar xzf rustime-0.4.1-linux-x86_64.tar.gz
-cd rustime-0.4.1-linux-x86_64
+tar xzf kivo-0.5.0-linux-x86_64.tar.gz
+cd kivo-0.5.0-linux-x86_64
 ./install.sh --enable            # 装到 ~/.local，并启用 systemd user unit
 # 或：./install.sh --prefix /usr  # 系统级安装（需要 sudo，不自动启用）
 ```
 
-卸载：`./uninstall.sh`（用户配置 `~/.config/rustime/theme.toml` 会保留）。
+卸载：`./uninstall.sh`（用户配置 `~/.config/kivo/theme.toml` 会保留）。
 
 ### 2.2 Debian / Ubuntu
 
 ```sh
-sudo dpkg -i rustime_0.4.1_amd64.deb
+sudo dpkg -i kivo_0.5.0_amd64.deb
 sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / wayland / libegl1 / libgl1）
 ```
 
@@ -40,7 +40,7 @@ sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / way
 ```sh
 # sway/Hyprland 等支持 input-method-v2 的会话：
 systemctl --user daemon-reload
-systemctl --user enable --now rust-ime.service
+systemctl --user enable --now kivo.service
 
 # GNOME：不需要启用 unit（那是 Wayland 前端的），按 §3「GNOME（IBus 通道）」操作。
 ```
@@ -49,15 +49,15 @@ systemctl --user enable --now rust-ime.service
 
 ```sh
 # 直接安装 scripts/package.sh 产出的包（内容与 tarball/deb 同一份）
-sudo pacman -U rustime_0.4.1-1-x86_64.pkg.tar.zst
+sudo pacman -U kivo_0.5.0-1-x86_64.pkg.tar.zst
 
 # 或用 PKGBUILD 自己构建
 scripts/package.sh
-cp dist/rustime-0.4.1-linux-x86_64.tar.gz packaging/
+cp dist/kivo-0.5.0-linux-x86_64.tar.gz packaging/
 cd packaging && makepkg -si
 
 systemctl --user daemon-reload
-systemctl --user enable --now rust-ime.service
+systemctl --user enable --now kivo.service
 ```
 
 `.pkg.tar.zst` 由 `scripts/package.sh` 按 Arch 包格式直接组装（构建机没有 makepkg），
@@ -68,21 +68,21 @@ systemctl --user enable --now rust-ime.service
 
 ### sway
 
-在 `~/.config/sway/config.d/rust-ime.conf`（或主配置）里：
+在 `~/.config/sway/config.d/kivo.conf`（或主配置）里：
 
 ```conf
-exec ime-frontend-wayland --dict /usr/share/rustime/zh-rime-ice.ridx
+exec ime-frontend-wayland --dict /usr/share/kivo/zh-rime-ice.ridx
 ```
 
 `/usr` 安装时字体/图标/主题默认路径即可找到；装到 `~/.local` 时用
 `install.sh --enable` 生成的 unit，或手动设置：
 
 ```sh
-export RUST_IME_DICT=$HOME/.local/share/rustime/zh-rime-ice.ridx
-export RUSTIME_CONFIG=$HOME/.local/share/rustime/theme.toml
-export RUSTIME_ICONS=$HOME/.local/share/rustime/icons
-export RUSTIME_CJK_FONTS=$HOME/.local/share/rustime/fonts/cjk
-export RUSTIME_LATIN_FONTS=$HOME/.local/share/rustime/fonts/jetbrains
+export KIVO_DICT=$HOME/.local/share/kivo/zh-rime-ice.ridx
+export KIVO_CONFIG=$HOME/.local/share/kivo/theme.toml
+export KIVO_ICONS=$HOME/.local/share/kivo/icons
+export KIVO_CJK_FONTS=$HOME/.local/share/kivo/fonts/cjk
+export KIVO_LATIN_FONTS=$HOME/.local/share/kivo/fonts/jetbrains
 ```
 
 ### Hyprland
@@ -90,17 +90,17 @@ export RUSTIME_LATIN_FONTS=$HOME/.local/share/rustime/fonts/jetbrains
 `~/.config/hypr/hyprland.conf`：
 
 ```conf
-exec-once = ime-frontend-wayland --dict /usr/share/rustime/zh-rime-ice.ridx
+exec-once = ime-frontend-wayland --dict /usr/share/kivo/zh-rime-ice.ridx
 ```
 
 ### systemd user unit
 
-`packaging/systemd/rust-ime.service`（安装包会展开 `@PREFIX@`）。装好后：
+`packaging/systemd/kivo.service`（安装包会展开 `@PREFIX@`）。装好后：
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now rust-ime.service
-journalctl --user -u rust-ime -f
+systemctl --user enable --now kivo.service
+journalctl --user -u kivo -f
 ```
 
 ### 图形设置
@@ -115,12 +115,12 @@ mtime 热重载（见 §4）。窗口本身用纯 Rust 的 egui，不依赖 GTK/
 ### GNOME（IBus 通道）
 
 安装包（deb / Arch / `install.sh --prefix /usr`）会装好 IBus 组件
-`/usr/share/ibus/component/rustime.xml`，**不需要**启用上面的 systemd unit
+`/usr/share/ibus/component/kivo.xml`，**不需要**启用上面的 systemd unit
 （那是 Wayland 前端的）。
 
 1. 注销重新登录（或 `ibus restart`）：ibus-daemon 有组件缓存，必须让它重扫；
-2. 「设置 → 键盘 → 输入源 → +」添加「RustIME 拼音」
-   （`ibus list-engine | grep rustime` 可核对 daemon 是否看到组件）；
+2. 「设置 → 键盘 → 输入源 → +」添加「Kivo 拼音」
+   （`ibus list-engine | grep kivo` 可核对 daemon 是否看到组件）；
 3. 单击 Shift 切中英。组合串与候选窗由 GNOME 原生渲染，外观与 Wayland
    前端的双胶囊不同——这是桌面渲染，不是缺陷。
 
@@ -142,10 +142,10 @@ KDE Plasma 的 IBus 集成同样可用但未验证；X11 没有前端。
 
 配置文件按以下顺序查找（第一个存在的生效）：
 
-1. `$RUSTIME_CONFIG`
-2. `$XDG_CONFIG_HOME/rustime/theme.toml`（默认 `~/.config/rustime/theme.toml`）
-3. `/etc/rustime/theme.toml`
-4. `/usr/share/rustime/theme.toml`
+1. `$KIVO_CONFIG`
+2. `$XDG_CONFIG_HOME/kivo/theme.toml`（默认 `~/.config/kivo/theme.toml`）
+3. `/etc/kivo/theme.toml`
+4. `/usr/share/kivo/theme.toml`
 5. 开发树 `assets/themes/theme.toml`
 
 **改完保存即热重载**（每秒最多检查一次 mtime），无需重启进程。
@@ -206,7 +206,7 @@ penalty = 1.5
 
 [advanced]
 log_level = "info"               # error / warn / info / debug
-perf_stats = false               # 等价于 RUST_IME_TRACE=1
+perf_stats = false               # 等价于 KIVO_TRACE=1
 
 [dark.colors]
 # 全部颜色都是 #RRGGBB / #RRGGBBAA；深浅两套各自一段。
@@ -217,7 +217,7 @@ perf_stats = false               # 等价于 RUST_IME_TRACE=1
 
 ### 用户词典
 
-`ime-settings` 的「词库」页管理 `~/.local/share/rustime/user.dict.tsv`：
+`ime-settings` 的「词库」页管理 `~/.local/share/kivo/user.dict.tsv`：
 
 ```text
 词<TAB>拼音<TAB>权重
@@ -232,13 +232,13 @@ perf_stats = false               # 等价于 RUST_IME_TRACE=1
 
 ```sh
 # 1) 进程是否连上合成器（没有报错并常驻）
-journalctl --user -u rust-ime -f
+journalctl --user -u kivo -f
 
 # 2) 在 foot/终端里用虚拟键盘打一行
 wtype nihao
 
 # 3) 帧耗时（每帧一行，单位 µs）
-RUST_IME_TRACE=1 ime-frontend-wayland --dict /usr/share/rustime/zh-rime-ice.ridx
+KIVO_TRACE=1 ime-frontend-wayland --dict /usr/share/kivo/zh-rime-ice.ridx
 # frame 1405×86 1234µs damage=... opacity=1.00
 
 # 4) 配置热重载：改 theme.toml 的 color_scheme，保存后看日志
@@ -251,7 +251,7 @@ RUST_IME_TRACE=1 ime-frontend-wayland --dict /usr/share/rustime/zh-rime-ice.ridx
 | 进程立即退出，提示没有 `zwp_input_method_manager_v2` | 当前会话是 GNOME/KDE，或合成器版本太老；换 sway/Hyprland |
 | 进程立即退出，提示“当前会话只有 DISPLAY（X11）” | 当前是 X11 会话；本版本没有 X11/XIM 前端，换 Wayland 会话或等 IBus 前端 |
 | 能输入中文但看不到候选窗 | 看日志里的 popup 创建；`ls -l /proc/<pid>/fd | grep /dev/shm` 应有已删除的共享内存池 |
-| 候选窗文字是方块 | 随包字体路径不对：设 `RUSTIME_CJK_FONTS` 指向含 Noto Sans CJK 的目录 |
+| 候选窗文字是方块 | 随包字体路径不对：设 `KIVO_CJK_FONTS` 指向含 Noto Sans CJK 的目录 |
 | 主题不跟随系统 | 会话里没有 xdg-desktop-portal；在 `[ui]` 里显式写 `color_scheme = "dark"` / `"light"` |
 | 点击候选窗没有反应 | 合成器是否把指针事件送给 popup surface；用键盘数字选词可绕过 |
 | 改了每页候选数不生效 | 引擎页容量在启动时固定，重启进程 |
@@ -261,6 +261,6 @@ RUST_IME_TRACE=1 ime-frontend-wayland --dict /usr/share/rustime/zh-rime-ice.ridx
 - GNOME / KDE / X11 尚未接入（IBus 前端为骨架）。
 - 竖排候选只留了配置接口，布局未实现。
 - 毛玻璃依赖合成器能力；sway 不提供背景模糊，当前降级为半透明纯色 + 1px 亮边 + 投影。
-- 软键盘按钮只触发 hook（`RUSTIME_KEYBOARD`），完整软键盘不在本次范围。
+- 软键盘按钮只触发 hook（`KIVO_KEYBOARD`），完整软键盘不在本次范围。
 - 设置按钮启动 `ime-settings`；托盘图标尚未实现。
 - 弹出位置由合成器按光标矩形决定；屏幕边缘翻转由合成器处理，客户端不越权摆放。

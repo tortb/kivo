@@ -2,7 +2,7 @@ post_install() {
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --global daemon-reload 2>/dev/null || true
   fi
-  echo "RustIME 已安装。启用步骤见 /usr/share/doc/rustime/install.md"
+  echo "Kivo 已安装。启用步骤见 /usr/share/doc/kivo/install.md"
 }
 
 post_upgrade() {

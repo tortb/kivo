@@ -16,7 +16,7 @@ done
 DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
 [[ -f "$DICT" ]] || { echo "缺少词库 $DICT" >&2; exit 77; }
 
-NAME=rustime-mouse-$$
+NAME=kivo-mouse-$$
 RT="/tmp/$NAME"
 LOG="build/e2e/mouse"
 rm -rf "$RT"; mkdir -p "$RT" "$LOG"; chmod 700 "$RT"
@@ -65,12 +65,12 @@ foot -a e2e-foot sh -c 'stty raw -echo; cat > '"$PWD/$LOG/app.out" \
 sleep 1
 swaymsg '[app_id=e2e-foot] focus' >/dev/null 2>&1 || true
 
-RUST_IME_DICT="$PWD/$DICT" \
-RUSTIME_CONFIG="$RT/theme.toml" \
-RUSTIME_ICONS="$PWD/assets/icons" \
-RUSTIME_CJK_FONTS="$PWD/assets/fonts/cjk" \
-RUSTIME_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" \
-RUST_IME_TRACE=1 \
+KIVO_DICT="$PWD/$DICT" \
+KIVO_CONFIG="$RT/theme.toml" \
+KIVO_ICONS="$PWD/assets/icons" \
+KIVO_CJK_FONTS="$PWD/assets/fonts/cjk" \
+KIVO_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" \
+KIVO_TRACE=1 \
 ./target/release/ime-frontend-wayland --dict "$PWD/$DICT" > "$LOG/ime.log" 2>&1 & IME_PID=$!
 sleep 2
 kill -0 $IME_PID 2>/dev/null || { echo "输入法退出："; cat "$LOG/ime.log"; exit 1; }

@@ -19,7 +19,7 @@ done
 DICT="${IME_BENCH_DICT:-build/zh-rime-ice.ridx}"
 [[ -f "$DICT" ]] || { echo "缺少词库 $DICT" >&2; exit 77; }
 
-NAME=rustime-e2e-$$
+NAME=kivo-e2e-$$
 RT="/tmp/$NAME"
 LOG="build/e2e"
 rm -rf "$RT"; mkdir -p "$RT" "$LOG"; chmod 700 "$RT"
@@ -61,12 +61,12 @@ foot -a e2e-foot sh -c 'stty raw -echo; cat > '"$PWD/$LOG/latest/app.out" \
 sleep 1
 swaymsg '[app_id=e2e-foot] focus' >/dev/null 2>&1 || true
 
-RUST_IME_DICT="$PWD/$DICT" \
-RUSTIME_CONFIG="$RT/theme.toml" \
-RUSTIME_ICONS="$PWD/assets/icons" \
-RUSTIME_CJK_FONTS="$PWD/assets/fonts/cjk" \
-RUSTIME_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" \
-RUST_IME_TRACE=1 \
+KIVO_DICT="$PWD/$DICT" \
+KIVO_CONFIG="$RT/theme.toml" \
+KIVO_ICONS="$PWD/assets/icons" \
+KIVO_CJK_FONTS="$PWD/assets/fonts/cjk" \
+KIVO_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" \
+KIVO_TRACE=1 \
 ./target/release/ime-frontend-wayland --dict "$PWD/$DICT" > "$LOG/latest/ime.log" 2>&1 & IME_PID=$!
 sleep 2
 kill -0 $IME_PID 2>/dev/null || { echo "输入法退出："; cat "$LOG/latest/ime.log"; exit 1; }
@@ -78,7 +78,7 @@ say "1) 输入 nihao，候选窗应画帧并建共享内存池"
 echo "type nihao" > "$RT/vkbd.fifo"
 sleep 1
 grep -q '^frame ' "$LOG/latest/ime.log" || fail "没有渲染帧"
-ls -l "/proc/$IME_PID/fd" 2>/dev/null | grep -q 'rust-ime-popup.*(deleted)' \
+ls -l "/proc/$IME_PID/fd" 2>/dev/null | grep -q 'kivo-popup.*(deleted)' \
   || fail "没有共享内存池 fd"
 grep -q 'preedit="nihao"' "$LOG/latest/ime.log" || fail "引擎没收到完整拼音"
 echo "✓ frame + shm + nihao"

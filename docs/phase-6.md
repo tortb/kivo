@@ -384,10 +384,10 @@ $ echo $?
 
 | 方式 | 文件 | 装法 | 取舍 |
 |---|---|---|---|
-| systemd user unit | `deploy/systemd/user/rust-ime.service` | `install -Dm644 deploy/systemd/user/rust-ime.service ~/.config/systemd/user/` 然后 `systemctl --user enable --now rust-ime.service` | 挂了会重启（`Restart=on-failure`，等进程自己的 12 次退避走完）；`BindsTo=graphical-session.target` 保证只在图形会话里活 |
-| 合成器 exec | `deploy/sway/config.d/rust-ime.conf` | 拷到 `~/.config/sway/config.d/`，下次进 sway 生效 | 跟着 sway 起，简单直接；sway 退出/崩溃时不会拉回来 |
+| systemd user unit | `deploy/systemd/user/kivo.service` | `install -Dm644 deploy/systemd/user/kivo.service ~/.config/systemd/user/` 然后 `systemctl --user enable --now kivo.service` | 挂了会重启（`Restart=on-failure`，等进程自己的 12 次退避走完）；`BindsTo=graphical-session.target` 保证只在图形会话里活 |
+| 合成器 exec | `deploy/sway/config.d/kivo.conf` | 拷到 `~/.config/sway/config.d/`，下次进 sway 生效 | 跟着 sway 起，简单直接；sway 退出/崩溃时不会拉回来 |
 
-两条都只设 `RUST_IME_DICT` 指到随包分发的词库（许可证路线 A），二进制默认路径
+两条都只设 `KIVO_DICT` 指到随包分发的词库（许可证路线 A），二进制默认路径
 `~/.local/bin/ime-frontend-wayland`；`cargo build --release` 之后 `cp target/release/ime-frontend-wayland ~/.local/bin/`。
 
 **已知缺口（写清楚，不含糊）**：`GlobalRemove`（拔键盘/合成器热撤 global）现在**故意不处理** ——
@@ -446,7 +446,7 @@ $ echo $?
 | 3c 不处理的键经 virtual keyboard 原样转发 | **通过（状态机）/未验证（真机）** | 成对转发的账 + `unconsumed_key_is_forwarded_and_release_is_paired`；vkbd 的 keymap 复述能否被接受未验 |
 | 4 serial 严格提交 / 失焦清空 / 密码-PIN 直通 / surrounding 与 hint | **通过**，其中 `surrounding_text` **存而不用** | `only_done_bumps_the_serial`（反证）、`password_and_pin_fields_pass_everything_through`、`activate_resets_previous_surrounding`。surrounding 留给阶段 5 的学习/删除逻辑用，本阶段没有消费它 —— 这条按"基本支持"记账，不算已兑现 |
 | 5 先 preedit 再候选；一次按键最多一次 commit | **通过（commit 上限）/未验证（呈现顺序）** | `one_key_produces_exactly_one_commit`；候选页已能取到（D26=A，Mock 前端断言 `items[0]==「你好」`），但**画面**是阶段 7，"先 preedit 后候选"的视觉顺序现在无从验 |
-| 6 重连 + 启动示例配置 | **通过（策略与文件）/未验证（真机恢复）** | `retry_delay`+`is_transient` 两个纯函数有单测；`deploy/systemd/user/rust-ime.service`、`deploy/sway/config.d/rust-ime.conf` 在仓库里。"kill 掉输入法后按键不丢、重启恢复"要 sway |
+| 6 重连 + 启动示例配置 | **通过（策略与文件）/未验证（真机恢复）** | `retry_delay`+`is_transient` 两个纯函数有单测；`deploy/systemd/user/kivo.service`、`deploy/sway/config.d/kivo.conf` 在仓库里。"kill 掉输入法后按键不丢、重启恢复"要 sway |
 | 7 Mock 前端自动化测试 | **通过** | `tests/mock_frontend.rs` 5 项，含真引擎+真词库的整句序列 |
 | 禁止：自行绘制候选窗 | **遵守** | popup 只建 surface 并记 `text_input_rectangle`，没有任何绘制代码（`ime-ui` 本轮未动） |
 | 禁止：协议回调中做耗时计算 | **遵守（走查）** | 回调体只有"翻译 → 状态机 → 发请求"，无 IO、无日志、无锁 |

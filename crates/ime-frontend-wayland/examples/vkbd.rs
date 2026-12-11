@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("建不出 US keymap")?;
         map.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
     };
-    let path = std::env::temp_dir().join(format!("rustime-vkbd-{}.xkb", std::process::id()));
+    let path = std::env::temp_dir().join(format!("kivo-vkbd-{}.xkb", std::process::id()));
     std::fs::write(&path, keymap.as_bytes())?;
     let file = std::fs::File::open(&path)?;
     let size = u32::try_from(keymap.len())?;

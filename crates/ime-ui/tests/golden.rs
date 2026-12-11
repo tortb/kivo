@@ -1,7 +1,7 @@
 //! 视觉回归：同一条 mock 状态渲染出的像素，必须和仓库里的基线 PNG 一致。
 //!
 //! 基线不是"我觉得像"：它由本程序的渲染器生成并由 git 锁定。改主题/布局后
-//! 跑 `RUSTIME_BLESS=1 cargo test -p ime-ui --test golden` 重新出图，再在 diff 里
+//! 跑 `KIVO_BLESS=1 cargo test -p ime-ui --test golden` 重新出图，再在 diff 里
 //! 审查每一处像素变化。比较用宽容差（字体在不同系统上会有 1~2 级抗锯齿差异），
 //! 但**尺寸、配色、几何**的变化必然超过容差。
 
@@ -59,7 +59,7 @@ fn fixture(name: &str) -> PathBuf {
 
 fn compare(name: &str, actual: &Pixmap) {
     let path = fixture(name);
-    if std::env::var_os("RUSTIME_BLESS").is_some() {
+    if std::env::var_os("KIVO_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, actual.encode_png().expect("编码 PNG")).unwrap();
         eprintln!("已更新基线 {}", path.display());
@@ -67,7 +67,7 @@ fn compare(name: &str, actual: &Pixmap) {
     }
     let bytes = std::fs::read(&path).unwrap_or_else(|e| {
         panic!(
-            "缺少基线 {}：{e}\n先跑 RUSTIME_BLESS=1 cargo test -p ime-ui --test golden",
+            "缺少基线 {}：{e}\n先跑 KIVO_BLESS=1 cargo test -p ime-ui --test golden",
             path.display()
         )
     });

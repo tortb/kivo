@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0] - 2026-12-11
+
+项目更名为 **Kivo**（`kivo`）：
+
+- 包名、IBus 组件名（`org.freedesktop.IBus.Kivo`）、引擎名（`kivo`）、
+  安装路径（`/usr/share/kivo`）、配置与数据目录（`~/.config/kivo`、
+  `~/.local/share/kivo`）、环境变量（`KIVO_*`）与 systemd unit
+  （`kivo.service`）全部随产品更名；旧 RustIME 的配置目录不自动迁移。
+- deb 声明 `Conflicts/Replaces: rustime`，Arch 包 `provides/conflicts=rustime`，
+  安装 Kivo 会替换旧的 RustIME 包。
+- 0.4.2 的 Shift 切换与中英气泡修复包含在本版本中。
+
 ## [0.4.2] - 2026-12-11
 
 现场反馈修复（真机 GNOME/IBus 0.4.1 上观察到）：
@@ -34,7 +46,7 @@ IBus 前端（`ime-frontend-ibus`，阶段 4b）：
 - 新增 IBus 引擎：GNOME/KDE 里作为原生输入源出现（组件 XML + D-Bus
   Factory/Engine），候选由桌面渲染，单击 Shift 切中英；与 Wayland 前端共用
   同一个 `ime-core`，`tests/consistency.rs` 对同一按键序列逐字节比对两前端输出。
-- 打包三格式新增 `ime-frontend-ibus` 与 `/usr/share/ibus/component/rustime.xml`；
+- 打包三格式新增 `ime-frontend-ibus` 与 `/usr/share/ibus/component/kivo.xml`；
   `install.sh --prefix /usr` 安装组件；deb 增加 `Recommends: ibus` 与安装提示。
 - 新增 `scripts/e2e-ibus.sh`：隔离 ibus-daemon 的端到端（组件注册 → 引擎拉起 →
   按键 preedit/lookup/commit → 面板点选候选）。

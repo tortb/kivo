@@ -28,7 +28,7 @@ rm -rf "$LOG"; mkdir -p "$LOG"
 
 PASS=0; FAILED=0
 for round in $(seq 1 "$N"); do
-  RT="$(mktemp -d /tmp/rustime-lr-XXXXXX)"
+  RT="$(mktemp -d /tmp/kivo-lr-XXXXXX)"
   SWAY_PID=""; FOOT_PID=""; IME_PID=""; VKBD_PID=""
   unset DISPLAY WAYLAND_DISPLAY
   export XDG_RUNTIME_DIR="$RT" SWAYSOCK="$RT/sway.sock"
@@ -56,9 +56,9 @@ for round in $(seq 1 "$N"); do
   swaymsg '[app_id=e2e-foot] focus' >/dev/null 2>&1 || true
 
   cp assets/themes/theme.toml "$RT/theme.toml"
-  RUST_IME_DICT="$PWD/$DICT" RUSTIME_CONFIG="$RT/theme.toml" \
-  RUSTIME_ICONS="$PWD/assets/icons" RUSTIME_CJK_FONTS="$PWD/assets/fonts/cjk" \
-  RUSTIME_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" RUST_IME_TRACE=1 \
+  KIVO_DICT="$PWD/$DICT" KIVO_CONFIG="$RT/theme.toml" \
+  KIVO_ICONS="$PWD/assets/icons" KIVO_CJK_FONTS="$PWD/assets/fonts/cjk" \
+  KIVO_LATIN_FONTS="$PWD/assets/fonts/JetBrainsMono-2.304/fonts/ttf" KIVO_TRACE=1 \
   ./target/release/ime-frontend-wayland --dict "$PWD/$DICT" > "$RT/ime.log" 2>&1 & IME_PID=$!
   sleep 2
 

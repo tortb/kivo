@@ -17,11 +17,11 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 760.0])
             .with_min_inner_size([760.0, 560.0])
-            .with_title("RustIME 设置"),
+            .with_title("Kivo 设置"),
         ..Default::default()
     };
     eframe::run_native(
-        "RustIME 设置",
+        "Kivo 设置",
         options,
         Box::new(|cc| Ok(Box::new(SettingsApp::new(cc)))),
     )
@@ -74,7 +74,7 @@ impl SettingsApp {
         let dark = model.config.resolve_theme(None).name == "dark";
         apply_visuals(&cc.egui_ctx, dark);
         let last_scheme = model.config.theme.ui.color_scheme.clone();
-        let screenshot = std::env::var_os("RUSTIME_SETTINGS_SCREENSHOT").map(PathBuf::from);
+        let screenshot = std::env::var_os("KIVO_SETTINGS_SCREENSHOT").map(PathBuf::from);
         Self {
             model,
             tab: Tab::Input,
@@ -214,7 +214,7 @@ impl eframe::App for SettingsApp {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading("RustIME 设置");
+                ui.heading("Kivo 设置");
                 ui.separator();
                 ui.label(
                     egui::RichText::new(self.model.path.display().to_string())
@@ -292,7 +292,7 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
-    /// `RUSTIME_SETTINGS_SCREENSHOT=<png>`：第 3 帧请求截图、保存后退出。
+    /// `KIVO_SETTINGS_SCREENSHOT=<png>`：第 3 帧请求截图、保存后退出。
     ///
     /// 只用于无头验证与文档存档；正常启动不触发。
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
@@ -672,7 +672,7 @@ impl SettingsApp {
             });
         ui.checkbox(
             &mut self.model.config.advanced.perf_stats,
-            "记录逐帧耗时（等价于 RUST_IME_TRACE=1）",
+            "记录逐帧耗时（等价于 KIVO_TRACE=1）",
         );
         ui.add_space(16.0);
         ui.label(
@@ -700,7 +700,7 @@ impl SettingsApp {
 }
 
 fn about_tab(ui: &mut egui::Ui) {
-    ui.heading("关于 RustIME");
+    ui.heading("关于 Kivo");
     ui.separator();
     ui.label(format!("版本 {}", env!("CARGO_PKG_VERSION")));
     ui.label("Linux / Wayland 原生中文拼音输入法；词库来自 rime-ice。");
@@ -847,14 +847,14 @@ fn install_cjk_font(ctx: &egui::Context) {
 }
 
 fn cjk_font_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTIME_CJK_FONTS") {
+    if let Some(path) = std::env::var_os("KIVO_CJK_FONTS") {
         let path = PathBuf::from(path);
         if path.is_dir() {
             return Some(path);
         }
     }
     for candidate in [
-        "/usr/share/rustime/fonts/cjk",
+        "/usr/share/kivo/fonts/cjk",
         "/usr/share/fonts/opentype/noto",
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/cjk"),
     ] {

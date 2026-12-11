@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 /// 进程级的「记录逐帧耗时」开关。
 ///
-/// 配置里的 `[advanced].perf_stats` 与旧的 `RUST_IME_TRACE=1` 都落到这里；
+/// 配置里的 `[advanced].perf_stats` 与旧的 `KIVO_TRACE=1` 都落到这里；
 /// 前端各处只查这一个原子，避免每次打日志都读配置字符串。
 static PERF_STATS: AtomicBool = AtomicBool::new(false);
 
@@ -40,7 +40,7 @@ pub fn perf_stats_enabled() -> bool {
 /// 环境变量是否强制打开性能日志（保留给排障）。
 #[must_use]
 pub fn perf_stats_from_env() -> bool {
-    std::env::var_os("RUST_IME_TRACE").is_some()
+    std::env::var_os("KIVO_TRACE").is_some()
 }
 
 /// 配置文件的当前版本号。
@@ -250,7 +250,7 @@ pub enum LogLevel {
 pub struct AdvancedSettings {
     /// 日志级别。
     pub log_level: LogLevel,
-    /// 是否记录逐帧耗时（等价于旧的 `RUST_IME_TRACE=1`）。
+    /// 是否记录逐帧耗时（等价于旧的 `KIVO_TRACE=1`）。
     pub perf_stats: bool,
 }
 
@@ -264,11 +264,11 @@ impl Default for AdvancedSettings {
 }
 
 /// 安装后的系统级默认配置。
-pub const SYSTEM_CONFIG: &str = "/usr/share/rustime/theme.toml";
+pub const SYSTEM_CONFIG: &str = "/usr/share/kivo/theme.toml";
 /// 包管理器放置的站点级配置（管理员可改）。
-pub const ETC_CONFIG: &str = "/etc/rustime/theme.toml";
+pub const ETC_CONFIG: &str = "/etc/kivo/theme.toml";
 /// 应用名（XDG 目录、systemd unit、环境变量前缀都用它）。
-pub const APP_DIR: &str = "rustime";
+pub const APP_DIR: &str = "kivo";
 
 /// 一次配置加载的来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -511,7 +511,7 @@ impl Config {
     /// `system_dark = None` 表示读不到系统偏好；`auto` 时按 Spec 回退到浅色。
     #[must_use]
     pub fn resolve_theme(&self, system_dark: Option<bool>) -> Theme {
-        let pref = std::env::var("RUSTIME_COLOR_SCHEME")
+        let pref = std::env::var("KIVO_COLOR_SCHEME")
             .unwrap_or_else(|_| self.theme.ui.color_scheme.clone());
         match pref.trim().to_ascii_lowercase().as_str() {
             "dark" => self.theme_for(true),
@@ -641,13 +641,13 @@ pub struct Loaded {
 
 /// 按优先级返回候选配置路径（不检查存在性）。
 ///
-/// 顺序：`RUSTIME_CONFIG` → `$XDG_CONFIG_HOME/rustime/theme.toml` →
-/// `~/.config/rustime/theme.toml` → `/etc/rustime/theme.toml` →
-/// `/usr/share/rustime/theme.toml` → 开发树 `assets/themes/theme.toml`。
+/// 顺序：`KIVO_CONFIG` → `$XDG_CONFIG_HOME/kivo/theme.toml` →
+/// `~/.config/kivo/theme.toml` → `/etc/kivo/theme.toml` →
+/// `/usr/share/kivo/theme.toml` → 开发树 `assets/themes/theme.toml`。
 #[must_use]
 pub fn candidate_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(path) = std::env::var_os("RUSTIME_CONFIG") {
+    if let Some(path) = std::env::var_os("KIVO_CONFIG") {
         out.push(PathBuf::from(path));
     }
     if let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
@@ -656,7 +656,7 @@ pub fn candidate_paths() -> Vec<PathBuf> {
     {
         out.push(base.join(APP_DIR).join("theme.toml"));
     }
-    // 随可执行文件走的安装前缀（~/.local/bin → ~/.local/share/rustime，/usr/bin → /usr/share/rustime）。
+    // 随可执行文件走的安装前缀（~/.local/bin → ~/.local/share/kivo，/usr/bin → /usr/share/kivo）。
     if let Some(share) = install_share("theme.toml") {
         out.push(share);
     }
@@ -673,7 +673,7 @@ pub fn candidate_paths() -> Vec<PathBuf> {
 /// 用户配置路径（热重载主要盯它；不存在时也允许被创建）。
 #[must_use]
 pub fn user_config_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("RUSTIME_CONFIG") {
+    if let Some(path) = std::env::var_os("KIVO_CONFIG") {
         return PathBuf::from(path);
     }
     std::env::var_os("XDG_CONFIG_HOME")
@@ -705,7 +705,7 @@ pub fn ensure_user_config() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 按可执行文件推导 `<prefix>/share/rustime/<name>`（存在才返回）。
+/// 按可执行文件推导 `<prefix>/share/kivo/<name>`（存在才返回）。
 #[must_use]
 pub fn install_share(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -1076,7 +1076,7 @@ mod tests {
 
     #[test]
     fn watcher_sees_a_created_file_once_then_quiets_down() {
-        let dir = std::env::temp_dir().join(format!("rustime-watch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kivo-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("theme.toml");

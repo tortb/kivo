@@ -110,7 +110,7 @@ pub struct IbusLookupTable {
     pub cursor_pos: u32,
     /// 是否显示高亮。
     pub cursor_visible: bool,
-    /// 是否循环翻页；RustIme 不循环。
+    /// 是否循环翻页；Kivo 不循环。
     pub round: bool,
     /// 0 = 横排（`IBUS_ORIENTATION_HORIZONTAL`）。
     pub orientation: i32,
@@ -192,7 +192,7 @@ pub struct IbusComponent {
     pub exec: String,
     /// 翻译域。
     pub textdomain: String,
-    /// 观察路径；RustIme 不提供。
+    /// 观察路径；Kivo 不提供。
     pub observed_paths: Vec<Value<'static>>,
     /// 引擎列表。
     pub engines: Vec<Variant<IbusEngineDesc>>,
@@ -280,10 +280,10 @@ impl IbusLookupTable {
 }
 
 impl IbusEngineDesc {
-    /// RustIME 的引擎描述。字段与 `crate::engines_xml()` 同源（`crate` 常量），
+    /// Kivo 的引擎描述。字段与 `crate::engines_xml()` 同源（`crate` 常量），
     /// 两条注册路径不会漂移。
     #[must_use]
-    pub fn rustime(version: &str, setup: &str) -> Self {
+    pub fn kivo(version: &str, setup: &str) -> Self {
         Self {
             kind: KIND_ENGINE_DESC,
             attachments: no_attachments(),
@@ -302,7 +302,7 @@ impl IbusEngineDesc {
             layout_variant: String::new(),
             layout_option: String::new(),
             version: version.to_string(),
-            textdomain: "rustime".to_string(),
+            textdomain: "kivo".to_string(),
             icon_prop_key: String::new(),
         }
     }
@@ -311,7 +311,7 @@ impl IbusEngineDesc {
 impl IbusComponent {
     /// 造组件。`exec` 是 daemon 在需要拉起进程时执行的命令行。
     #[must_use]
-    pub fn rustime(version: &str, exec: &str, setup: &str) -> Self {
+    pub fn kivo(version: &str, exec: &str, setup: &str) -> Self {
         Self {
             kind: KIND_COMPONENT,
             attachments: no_attachments(),
@@ -322,9 +322,9 @@ impl IbusComponent {
             author: super::AUTHOR.to_string(),
             homepage: String::new(),
             exec: exec.to_string(),
-            textdomain: "rustime".to_string(),
+            textdomain: "kivo".to_string(),
             observed_paths: Vec::new(),
-            engines: vec![Variant::new(IbusEngineDesc::rustime(version, setup))],
+            engines: vec![Variant::new(IbusEngineDesc::kivo(version, setup))],
         }
     }
 }
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn component_carries_engine_list_for_set_engine() {
         roundtrip(
-            IbusComponent::rustime(
+            IbusComponent::kivo(
                 "0.3.0",
                 "/usr/libexec/ime-frontend-ibus --ibus",
                 "ime-settings",

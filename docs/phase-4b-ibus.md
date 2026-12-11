@@ -3,7 +3,7 @@
 Spec 依据：用户在阶段 4 收尾前签字定下的子阶段——**在阶段 5 之前补 IBus 通道**。
 动机来自一个硬事实：Mutter（GNOME）不实现 `zwp_input_method_manager_v2`，
 Wayland 原生前端在 GNOME 里没有落点；而 GNOME 的输入法栈是 IBus。
-本阶段让 RustIME 以一个真正的 IBus 引擎出现：GNOME 设置里能看到「RustIME 拼音」，
+本阶段让 Kivo 以一个真正的 IBus 引擎出现：GNOME 设置里能看到「Kivo 拼音」，
 候选由 GNOME 原生渲染，中英切换仍是单击 Shift。
 
 范围外（留给后续阶段）：KDE 的验证、英文模式下的完整行为打磨、指标上报。
@@ -17,7 +17,7 @@ Wayland 原生前端在 GNOME 里没有落点；而 GNOME 的输入法栈是 IBu
 ### 1.1 注册与生命周期
 
 - 组件进程（我们）启动顺序：连总线 → 在 `/org/freedesktop/IBus/Factory` 提供
-  `Factory` 接口 → `RequestName("org.freedesktop.IBus.RustIME")` →
+  `Factory` 接口 → `RequestName("org.freedesktop.IBus.Kivo")` →
   调 daemon 的 `RegisterComponent(v)`。daemon 按**组件名**匹配
   `NameOwnerChanged`（`bus_ibus_impl_component_name_owner_changed`），
   两者必须一字不差，所以 `COMPONENT_NAME` 常量只有一处。
@@ -35,7 +35,7 @@ Wayland 原生前端在 GNOME 里没有落点；而 GNOME 的输入法栈是 IBu
 
 1.5.34 里 `ibus->use_global_engine` 是写死 `TRUE` 的：`InputContext.SetEngine`
 永远报 "Cannot set engines when use-global-engine is enabled"。GNOME 的行为是
-对 daemon 调 `SetGlobalEngine("rustime")`。所以文档里不提供任何 SetEngine 路径。
+对 daemon 调 `SetGlobalEngine("kivo")`。所以文档里不提供任何 SetEngine 路径。
 
 ### 1.3 组件 XML 与 registry 缓存
 
@@ -167,9 +167,9 @@ ibus-daemon -s -v -d -t none -n e2e -a "unix:path=$RT/bus"
 
 ## 4. 打包与安装
 
-- 组件 XML 模板：`packaging/ibus/rustime.xml.in`（`@EXEC@`/`@DICT@`/`@VERSION@`）。
-- deb / Arch：XML 展开后装到 `/usr/share/ibus/component/rustime.xml`，
-  exec 指向 `/usr/bin/ime-frontend-ibus` 与 `/usr/share/rustime/zh-rime-ice.ridx`；
+- 组件 XML 模板：`packaging/ibus/kivo.xml.in`（`@EXEC@`/`@DICT@`/`@VERSION@`）。
+- deb / Arch：XML 展开后装到 `/usr/share/ibus/component/kivo.xml`，
+  exec 指向 `/usr/bin/ime-frontend-ibus` 与 `/usr/share/kivo/zh-rime-ice.ridx`；
   postinst 打印激活提示；`Recommends: ibus`。
 - tarball：模板随包分发（保留占位）；`install.sh --prefix /usr` 时展开安装
   XML，其它前缀明确提示 IBus 通道需要系统级安装。
@@ -177,16 +177,16 @@ ibus-daemon -s -v -d -t none -n e2e -a "unix:path=$RT/bus"
 
 激活步骤（GNOME）：
 
-1. `sudo apt install ./rustime_0.4.1_amd64.deb`（或 Arch 包）。
+1. `sudo apt install ./kivo_0.4.1_amd64.deb`（或 Arch 包）。
 2. 注销重新登录（或 `ibus restart`）——daemon 有 registry 缓存，必须让它重扫。
-3. 「设置 → 键盘 → 输入源 → +」里选「汉语（中国）」或直接搜「RustIME 拼音」。
+3. 「设置 → 键盘 → 输入源 → +」里选「汉语（中国）」或直接搜「Kivo 拼音」。
 4. 单击 Shift 切中英；组合串与候选窗由 GNOME 原生渲染。
 
 排障：
 
 - `ime-frontend-ibus --check`：开词库、建引擎、打印页容量/模糊音/标点档位。
-- `ibus list-engine | grep rustime`：组件是否被 daemon 看到（看不到先查
-  `/usr/share/ibus/component/rustime.xml` 的 exec 路径与 registry 缓存）。
+- `ibus list-engine | grep kivo`：组件是否被 daemon 看到（看不到先查
+  `/usr/share/ibus/component/kivo.xml` 的 exec 路径与 registry 缓存）。
 - 组件 XML 的 exec 和 `--xml` 指向同一个二进制；`ime-frontend-ibus --xml`
   可单独运行核对输出。
 

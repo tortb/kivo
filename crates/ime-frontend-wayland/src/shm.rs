@@ -274,7 +274,7 @@ fn shm_pool(
     qh: &QueueHandle<Frontend>,
     size: usize,
 ) -> io::Result<(std::fs::File, WlShmPool)> {
-    let path = format!("/dev/shm/rust-ime-popup-{}-{}", process::id(), size);
+    let path = format!("/dev/shm/kivo-popup-{}-{}", process::id(), size);
     // 必须可读可写：合成器要用 PROT_READ 做 mmap；File::create（O_WRONLY）会让
     // `wl_shm.create_pool` 在合成器侧报 "Failed to create memory mapping"。
     let mut file = std::fs::OpenOptions::new()

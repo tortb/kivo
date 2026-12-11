@@ -9,13 +9,13 @@
 #![forbid(unsafe_code)]
 
 /// IBus 引擎名（engine desc 的 `name`、component 的 engines 列表、`SetEngine`）。
-pub const ENGINE_NAME: &str = "rustime";
+pub const ENGINE_NAME: &str = "kivo";
 
 /// 组件名 / 引擎进程 `RequestName` 的 well-known name。
 ///
 /// daemon 的 `bus_ibus_impl_component_name_owner_changed` 按**组件名**匹配
 /// `NameOwnerChanged` 才给组件挂 factory（`bus/ibusimpl.c`），两者必须一字不差。
-pub const COMPONENT_NAME: &str = "org.freedesktop.IBus.RustIME";
+pub const COMPONENT_NAME: &str = "org.freedesktop.IBus.Kivo";
 
 /// 引擎描述给用户看的元数据。
 ///
@@ -23,15 +23,15 @@ pub const COMPONENT_NAME: &str = "org.freedesktop.IBus.RustIME";
 /// 都从这里取值，防止两条注册路径悄悄漂移。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 显示名。
-pub const LONGNAME: &str = "RustIME 拼音";
+pub const LONGNAME: &str = "Kivo 拼音";
 /// 说明。
-pub const DESCRIPTION: &str = "RustIME 拼音输入法";
+pub const DESCRIPTION: &str = "Kivo 拼音输入法";
 /// 语言代码。
 pub const LANGUAGE: &str = "zh_CN";
 /// 许可证。
 pub const LICENSE: &str = "GPL-3.0-only";
 /// 作者。
-pub const AUTHOR: &str = "RustIME";
+pub const AUTHOR: &str = "Kivo";
 /// 面板图标上的字符。
 pub const SYMBOL: &str = "拼";
 /// 排序权重。

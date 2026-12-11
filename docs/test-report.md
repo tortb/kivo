@@ -83,7 +83,7 @@ cargo run --release -p ime-preview -- --bench 20000 --scale 1.5
 
 | # | 场景 | 判定 | 证据 |
 |---|---|---|---|
-| 1 | 输入 `nihao` | 出帧 + `/dev/shm` 池存在 + preedit 完整 | `frame ...`、`rust-ime-popup-* (deleted)`、`preedit="nihao"` |
+| 1 | 输入 `nihao` | 出帧 + `/dev/shm` 池存在 + preedit 完整 | `frame ...`、`kivo-popup-* (deleted)`、`preedit="nihao"` |
 | 2 | 数字 1 选词 | 应用收到 `你好` | `app.out` = `e4bd a0e5 a5bd` |
 | 3 | `=` 翻页 + 数字 1 | 选第二页候选，并**部分上屏** | 应用收到 `你好倪`；日志 `preedit="hao"` |
 | 4 | 1.5× / 2.0× / 1.25× 缩放 + 80% 屏宽上限 | 物理缓冲随倍率变化，逻辑宽度不越过 0.8×屏幕 | 三档最大帧宽 **1020 / 996 / 909**，日志 `scale 1.500/2.000/1.250`、`max_w 683/512/819` |
@@ -148,7 +148,7 @@ M4 的前提写在脚本注释里：`ni` 按引擎每音节 8 条的上限只出
   “当前会话只有 DISPLAY（X11）：本版本没有 X11/XIM 前端，请改用 Wayland 会话，或等 IBus 前端。”
   并以 **exit 1** 退出（2026-10-31 实测）。
 * 安装前缀资源：解包到临时前缀后，用隔离的 `HOME`/`XDG_CONFIG_HOME`、无 Wayland 会话运行，
-  输出 `配置来源: /tmp/.../share/rustime/theme.toml`，说明主题/图标/字体不依赖仓库开发路径。
+  输出 `配置来源: /tmp/.../share/kivo/theme.toml`，说明主题/图标/字体不依赖仓库开发路径。
 * 连打口径：人类速度 200 轮（约 10 次提交/秒）应用逐条收到 **200/200**；把 300 轮一次性压入
   vkbd 后，前端 300/300 全部产生提交请求且 P99 1.88ms（复跑）。同一洪峰下 foot 只回显 293/500，
   原因是 text-input-v3 客户端在事件积压时会合并 `commit_string`（headless 2× 软渲染更明显），
@@ -191,9 +191,9 @@ M4 的前提写在脚本注释里：`ni` 按引擎每音节 8 条的上限只出
 ## 6. 打包产物
 
 ```text
-dist/rustime-0.2.0-linux-x86_64.tar.gz       35 MB（36,569,593 B）
-dist/rustime_0.2.0_amd64.deb                 28 MB（29,331,194 B）
-dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
+dist/kivo-0.2.0-linux-x86_64.tar.gz       35 MB（36,569,593 B）
+dist/kivo_0.2.0_amd64.deb                 28 MB（29,331,194 B）
+dist/kivo-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 ```
 
 * tarball 25 个文件：2 个二进制、theme.toml、7 个 SVG、JetBrains Mono（Regular/Bold + OFL/AUTHORS）、
@@ -205,18 +205,18 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
   两条 trace，确认包与当前源码对齐；三种格式包内的 `CHANGELOG.md` 均含失焦收窗与
   11 步 E2E 条目，Arch 包 `zstd -t` 通过。从 tarball 解出的 `ime-frontend-wayland`
   实测 X11 提示文案并以 exit 1 退出；本次重打的包在空 `HOME`、无 Wayland 会话下启动，
-  能从包内解析 `share/rustime/theme.toml`，随后因无合成器以 exit 1 退出（烟测 RC=1）。
+  能从包内解析 `share/kivo/theme.toml`，随后因无合成器以 exit 1 退出（烟测 RC=1）。
 * deb 依赖：`libc6 (>=2.35), libdbus-1-3, libxkbcommon0, libwayland-client0`；`Recommends: fonts-noto-cjk`
   （包内已带 CJK 字体，推荐项不是硬依赖）。
-* Arch 包与 deb 同一份内容（`usr/bin`、`usr/share/rustime`、systemd user unit、许可、文档），
+* Arch 包与 deb 同一份内容（`usr/bin`、`usr/share/kivo`、systemd user unit、许可、文档），
   `.PKGINFO` 的 depends 为 `glibc/dbus/libxkbcommon/systemd-libs/gcc-libs/wayland`，`.INSTALL`
   只做 `systemctl --global daemon-reload`。构建后校验：`zstd -t` 通过、`tar --zstd -tf` 清单无
   `DEBIAN`/绝对路径、包内属主 0/0；解包到临时前缀并以隔离 `HOME` 启动，能读到
-  `<prefix>/usr/share/rustime/theme.toml`，只因无 Wayland 会话以 exit 1 退出。
+  `<prefix>/usr/share/kivo/theme.toml`，只因无 Wayland 会话以 exit 1 退出。
   **本机没有 pacman，未执行 `pacman -U`。**
-* 安装后 unit 用绝对前缀写 `RUST_IME_DICT`/`RUSTIME_CONFIG`/字体/图标环境；
-  同时程序支持从可执行文件位置推导 `<prefix>/share/rustime`，手动执行也不依赖仓库路径。
-* 卸载脚本保留用户 `~/.config/rustime/theme.toml`。
+* 安装后 unit 用绝对前缀写 `KIVO_DICT`/`KIVO_CONFIG`/字体/图标环境；
+  同时程序支持从可执行文件位置推导 `<prefix>/share/kivo`，手动执行也不依赖仓库路径。
+* 卸载脚本保留用户 `~/.config/kivo/theme.toml`。
 
 ## 7. 最终验收清单（Spec §7.3）
 
@@ -263,9 +263,9 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
   `FuzzyToggles`；默认前后鼻音 + 平翘舌，和 Spec 一致。
 * 引擎相关字段（页容量、模糊音、默认中/英、全/半角标点）热重载时**重建引擎**并清空当前
   preedit；主题类字段只换渲染层。
-* 用户词典文件 `~/.local/share/rustime/user.dict.tsv`：查看、增删、导入、导出；
+* 用户词典文件 `~/.local/share/kivo/user.dict.tsv`：查看、增删、导入、导出；
   排序学习尚未接引擎（阶段 5）。
-* 日志级别与逐帧耗时开关落到 `[advanced]`；`RUST_IME_TRACE=1` 仍可强制打开。
+* 日志级别与逐帧耗时开关落到 `[advanced]`；`KIVO_TRACE=1` 仍可强制打开。
 
 ### 9.2 验收命令与结果
 
@@ -274,7 +274,7 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 | 单元/集成 | `cargo test --workspace` | **286 passed / 0 failed**（2026-11-28） |
 | 静态检查 | `cargo fmt --check`、`cargo clippy --workspace --all-targets -D warnings` | 通过 |
 | 核心基线 | `cargo bench -p ime-core` | 关模糊音 P50 22.7 / P99 70.2µs；默认开模糊音 P50 26.7 / P99 **95.2µs（×1.36）** |
-| 窗口真跑 | headless sway + `ime-settings` | `swaymsg` 树出现 `RustIME 设置`；浅/深截图 `docs/preview/settings-{light,dark}.png` |
+| 窗口真跑 | headless sway + `ime-settings` | `swaymsg` 树出现 `Kivo 设置`；浅/深截图 `docs/preview/settings-{light,dark}.png` |
 | 热重载（真机链） | `/tmp/hot-reload.sh`（sway+vkbd+foot+IME） | **5/5 PASS**：初始输入、引擎热重建、每页 5 条生效、模糊音开、坏配置保留上一份且进程存活 |
 | 配置模型 | `cargo test -p ime-settings` | 7 passed：保存往返、坏文件不覆盖、重置、用户词典往返/坏行跳过、校验 |
 | 配置语义 | `cargo test -p ime-config` | 14 passed：缺字段默认、page_size 夹取、模糊音映射、引擎字段差异检测 |
@@ -308,16 +308,16 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 
 | 格式 | 大小 | 说明 |
 |---|---|---|
-| `rustime-0.3.0-linux-x86_64.tar.gz` | 39 M | 通用包：bin×2、theme.toml、词库、图标、字体（JetBrains Mono + Noto Sans CJK）、许可（含 rime-ice）、unit、install.sh/uninstall.sh |
-| `rustime_0.3.0_amd64.deb` | 31 M | Depends: libc6/libdbus-1-3/libxkbcommon0/libwayland-client0/libegl1/libgl1；Recommends fonts-noto-cjk |
-| `rustime-0.3.0-1-x86_64.pkg.tar.zst` | 37 M | 无 makepkg 环境按包格式组装（.PKGINFO/.INSTALL），PKGBUILD 供复现 |
+| `kivo-0.3.0-linux-x86_64.tar.gz` | 39 M | 通用包：bin×2、theme.toml、词库、图标、字体（JetBrains Mono + Noto Sans CJK）、许可（含 rime-ice）、unit、install.sh/uninstall.sh |
+| `kivo_0.3.0_amd64.deb` | 31 M | Depends: libc6/libdbus-1-3/libxkbcommon0/libwayland-client0/libegl1/libgl1；Recommends fonts-noto-cjk |
+| `kivo-0.3.0-1-x86_64.pkg.tar.zst` | 37 M | 无 makepkg 环境按包格式组装（.PKGINFO/.INSTALL），PKGBUILD 供复现 |
 
 ### 10.3 部署验收（全部真跑）
 
 1. **全新 HOME 安装冒烟**（`/tmp/pkg-smoke.sh`，头less sway + 装包二进制）：**PASS**
    - `install.sh` 装到空 `$HOME/.local`：二进制/主题/词库/字体/许可/文档全就位；systemd unit 的 `@PREFIX@` 展开正确，含 `Restart=on-failure` + `StartLimitIntervalSec=60` + `StartLimitBurst=5` 与全部环境变量。
    - 用**装好**的二进制在无头 sway 输入：`nihao` → 候选窗渲染帧 → 选 1 上屏「你好」；`shi` → 空格 → 「是」（应用累计「你好是」）。
-   - `uninstall.sh` 后：二进制、`share/rustime`、许可、unit 全清；用户配置 `~/.config/rustime/theme.toml` 保留未动。
+   - `uninstall.sh` 后：二进制、`share/kivo`、许可、unit 全清；用户配置 `~/.config/kivo/theme.toml` 保留未动。
 2. **systemd 强杀恢复 + 重启限频**（`/tmp/kill-recovery.sh`，真实 user systemd 用户管理器 + 装包二进制 + 独立无头 sway）：**PASS**
    - transient unit 属性与发行 unit 一致（实测 `Restart=on-failure`、`RestartUSec=2s`、`StartLimitIntervalUSec=1min`、`StartLimitBurst=5`）。
    - `kill -9` 主进程 → `NRestarts 0→1`，新 MainPID 存活 → **崩溃自动恢复成立**；恢复间隔仅 2s，应用无感知。
@@ -390,7 +390,7 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
   信号镜像去重）、setup（与 Wayland 同一套引擎装配）、variants（IBus 线上结构）、
   service（zbus Factory/Engine/Service、总线地址发现、组件注册与 Ping 守护）、
   main（`--ibus` / `--check` / `--xml`）。
-- 组件 XML 模板 `packaging/ibus/rustime.xml.in`；tarball / deb / Arch 三格式、
+- 组件 XML 模板 `packaging/ibus/kivo.xml.in`；tarball / deb / Arch 三格式、
   install.sh / uninstall.sh、PKGBUILD、deb `Recommends: ibus` 与 postinst 提示。
 - `tests/consistency.rs` 与 `scripts/e2e-ibus.sh`。
 
@@ -401,7 +401,7 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 | 单测 | `cargo test -p ime-frontend-ibus` | 27 通过 |
 | 前端一致性（真实词库，80 个事件逐步逐字节） | `cargo test -p ime-frontend-ibus --test consistency` | 通过 |
 | 隔离 daemon E2E | `scripts/e2e-ibus.sh` | 8 项断言全过（组件注册 → daemon 自动拉起引擎 → n/i/space 的 preedit/lookup/commit → 面板点选「拟」） |
-| 包产物 | `scripts/package.sh` | deb/Arch 含 `ime-frontend-ibus` 与 `/usr/share/ibus/component/rustime.xml`；XML 解析校验通过 |
+| 包产物 | `scripts/package.sh` | deb/Arch 含 `ime-frontend-ibus` 与 `/usr/share/ibus/component/kivo.xml`；XML 解析校验通过 |
 | 全量门禁 | `scripts/ci.sh --quick` | fmt / clippy / test 全绿；延迟门禁两项红（见 12.3） |
 
 ### 12.3 门禁红灯（已知项，不修，不重录基线）
@@ -418,7 +418,7 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 
 ### 12.4 已知问题 / 未验证（4b）
 
-1. Ubuntu GNOME 真机验收未做：装 deb → 重新登录 → 输入源添加「RustIME 拼音」→
+1. Ubuntu GNOME 真机验收未做：装 deb → 重新登录 → 输入源添加「Kivo 拼音」→
    日常输入（等用户执行）。
 2. KDE Plasma 的 IBus 集成未验证。
 3. GNOME 原生候选窗由桌面渲染，样式与 Wayland 前端双胶囊不同（协议差异，非缺陷）。

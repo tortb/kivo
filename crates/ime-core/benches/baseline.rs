@@ -5,7 +5,7 @@
 //! ```
 //!
 //! 需要先构建词库（`scripts/fetch-rime-ice.sh` + `cargo run -p ime-dict-tool -- build`），
-//! 或用 `RUST_IME_DICT` 指向任意 `.ridx`。输出：词库体积、冷启动加载时间、
+//! 或用 `KIVO_DICT` 指向任意 `.ridx`。输出：词库体积、冷启动加载时间、
 //! 单次按键 P50/P99/P99.9、常驻内存。
 //!
 //! 与 `ime-bench` 的分工：那边是带门禁比值的回归工具（键盘场景、基线 JSON），
@@ -147,7 +147,7 @@ fn main() {
 }
 
 fn dict_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("RUST_IME_DICT") {
+    if let Some(path) = std::env::var_os("KIVO_DICT") {
         return PathBuf::from(path);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/zh-rime-ice.ridx")

@@ -9,7 +9,7 @@
 //! 反查回 level 0 的基础键。
 //!
 //! US 布局不是假设：engine desc 的 `layout` 属性就声明了 `us`
-//! （见 [`crate::variants::IbusEngineDesc::rustime`]），GNOME 激活该引擎时
+//! （见 [`crate::variants::IbusEngineDesc::kivo`]），GNOME 激活该引擎时
 //! 会切到这份布局。
 //!
 //! 修饰位定义取自 IBus 的 `ibustypes.h`（`IBUS_SHIFT_MASK = 1 << 0` 等），

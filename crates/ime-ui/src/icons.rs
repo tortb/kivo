@@ -1,6 +1,6 @@
 //! 图标资源：SVG 文件 → 按主题着色的小位图，带缓存。
 //!
-//! 资源本身就是 `assets/icons/*.svg`（随包安装到 `/usr/share/rust-ime/icons/`），
+//! 资源本身就是 `assets/icons/*.svg`（随包安装到 `/usr/share/kivo/icons/`），
 //! 所以换一套图标不需要改代码；编译期用 `include_str!` 把默认那一套嵌进二进制，
 //! 装不上资源目录时也能画，不至于空白。
 
