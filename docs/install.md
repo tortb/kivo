@@ -2,26 +2,26 @@
 
 ## 1. 支持范围（先读这一节）
 
-本版本的自绘候选窗走 **Wayland `zwp_input_method_v2`**，需要合成器提供
-`zwp_input_method_manager_v2`：
+本版本有两个前端，按会话选用：
 
-| 会话 | 状态 |
-|---|---|
-| sway / Hyprland / niri / river 等 wlroots 系 | **支持**（主要验证环境：sway 1.11） |
-| GNOME (Mutter) Wayland | 不支持 input-method-v2；自定义候选窗无法出现 |
-| KDE Plasma (KWin) Wayland | 同上 |
-| X11 | 本版本没有 X11 前端 |
+| 会话 | 前端 | 状态 |
+|---|---|---|
+| sway / Hyprland / niri / river 等 wlroots 系 | Wayland 自绘候选窗（`zwp_input_method_manager_v2`） | **支持**（主要验证环境：sway 1.11） |
+| GNOME (Mutter) Wayland | IBus 引擎，候选由 GNOME 原生渲染 | **支持**（系统级安装；真机验收中） |
+| KDE Plasma (KWin) Wayland | IBus 引擎 | 可用，未验证 |
+| X11 | — | 本版本没有 X11 前端 |
 
-GNOME / KDE / X11 要等 IBus 前端（`crates/ime-frontend-ibus`，当前为骨架）。
-安装包不会把本前端注册进这些会话，避免出现“进程在跑、但一个键都打不出来”。
+IBus 前端（`ime-frontend-ibus`）随 deb / Arch / `install.sh --prefix /usr`
+装到 `/usr/share/ibus/component/rustime.xml`，GNOME 设置里即可添加
+「RustIME 拼音」。单击 Shift 切换中英。
 
 ## 2. 安装
 
 ### 2.1 通用 tarball
 
 ```sh
-tar xzf rustime-0.3.0-linux-x86_64.tar.gz
-cd rustime-0.3.0-linux-x86_64
+tar xzf rustime-0.4.1-linux-x86_64.tar.gz
+cd rustime-0.4.1-linux-x86_64
 ./install.sh --enable            # 装到 ~/.local，并启用 systemd user unit
 # 或：./install.sh --prefix /usr  # 系统级安装（需要 sudo，不自动启用）
 ```
@@ -31,21 +31,29 @@ cd rustime-0.3.0-linux-x86_64
 ### 2.2 Debian / Ubuntu
 
 ```sh
-sudo dpkg -i rustime_0.3.0_amd64.deb
+sudo dpkg -i rustime_0.4.1_amd64.deb
 sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / wayland / libegl1 / libgl1）
+```
+
+装完后按会话二选一启用：
+
+```sh
+# sway/Hyprland 等支持 input-method-v2 的会话：
 systemctl --user daemon-reload
 systemctl --user enable --now rust-ime.service
+
+# GNOME：不需要启用 unit（那是 Wayland 前端的），按 §3「GNOME（IBus 通道）」操作。
 ```
 
 ### 2.3 Arch
 
 ```sh
 # 直接安装 scripts/package.sh 产出的包（内容与 tarball/deb 同一份）
-sudo pacman -U rustime_0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U rustime_0.4.1-1-x86_64.pkg.tar.zst
 
 # 或用 PKGBUILD 自己构建
 scripts/package.sh
-cp dist/rustime-0.3.0-linux-x86_64.tar.gz packaging/
+cp dist/rustime-0.4.1-linux-x86_64.tar.gz packaging/
 cd packaging && makepkg -si
 
 systemctl --user daemon-reload
@@ -104,11 +112,31 @@ ime-settings          # 独立进程；改完点「保存并应用」
 设置窗口与输入主进程完全隔离：它只写 `theme.toml` 和用户词典文件，输入法靠
 mtime 热重载（见 §4）。窗口本身用纯 Rust 的 egui，不依赖 GTK/Qt。
 
-### GNOME / KDE / X11
+### GNOME（IBus 通道）
 
-本版本**不支持**。请勿在这些会话里启用本 unit：进程会明确报
-“合成器没有 zwp_input_method_manager_v2”并以非 0 退出。
-后续 IBus 前端会覆盖这些环境。
+安装包（deb / Arch / `install.sh --prefix /usr`）会装好 IBus 组件
+`/usr/share/ibus/component/rustime.xml`，**不需要**启用上面的 systemd unit
+（那是 Wayland 前端的）。
+
+1. 注销重新登录（或 `ibus restart`）：ibus-daemon 有组件缓存，必须让它重扫；
+2. 「设置 → 键盘 → 输入源 → +」添加「RustIME 拼音」
+   （`ibus list-engine | grep rustime` 可核对 daemon 是否看到组件）；
+3. 单击 Shift 切中英。组合串与候选窗由 GNOME 原生渲染，外观与 Wayland
+   前端的双胶囊不同——这是桌面渲染，不是缺陷。
+
+用户级 tarball 安装（`~/.local`）不启用这条通道：libibus 只扫描系统组件目录。
+需要时用 `sudo ./install.sh --prefix /usr`。
+
+排障：
+
+```sh
+ime-frontend-ibus --check        # 词库与装配自检
+ime-frontend-ibus --xml          # 组件 exec 取到的引擎片段
+```
+
+### KDE / X11
+
+KDE Plasma 的 IBus 集成同样可用但未验证；X11 没有前端。
 
 ## 4. 配置
 

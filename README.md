@@ -1,7 +1,7 @@
-# Rust IME —— Linux 中文拼音输入法（Rust / Wayland 原生）
+# Rust IME —— Linux 中文拼音输入法（Rust，Wayland / IBus 双前端）
 
 以**使用体验**为第一优先级的 Linux 中文拼音输入法：Rust 实现，原生 Wayland，
-词库基于 [rime-ice](https://github.com/iDvel/rime-ice)，
+GNOME / KDE 经 IBus 接入，词库基于 [rime-ice](https://github.com/iDvel/rime-ice)，
 针对汉语易错拼音（前后鼻音、平翘舌、边鼻音、唇齿音）做专门优化。
 
 ## 当前能力
@@ -15,12 +15,15 @@
 | 配置 / 主题热重载 / portal 配色 | 完成（`ime-config` + `assets/themes/theme.toml`） |
 | 图形设置（输入 / 模糊音 / 词库 / 外观 / 高级） | 完成（`ime-settings`，egui 独立进程） |
 | 打包（tarball / Arch / Debian） | 完成（`packaging/`、`scripts/package.sh`） |
-| IBus 前端（GNOME / KDE / X11） | **未完成（骨架）**，总 Spec 阶段 9 |
+| IBus 前端（`ime-frontend-ibus`，GNOME / KDE 原生输入源） | 完成（`docs/phase-4b-ibus.md`） |
 | 托盘、云输入、竖排、完备软键盘 | 未完成，见 `docs/test-report.md` §8 |
 
-**当前可用的会话**：sway / Hyprland / niri / river 等提供
-`zwp_input_method_manager_v2` 的 wlroots 系合成器。
-GNOME/Mutter 与 KWin 不提供该协议，本前端会明确报错退出，不会假装可用。
+**当前可用的会话**：
+* sway / Hyprland / niri / river 等提供 `zwp_input_method_manager_v2` 的
+  wlroots 系合成器——Wayland 前端，自绘双胶囊候选窗。
+* GNOME（以及 KDE）——IBus 引擎，候选由桌面原生渲染，GNOME 设置里
+  添加「RustIME 拼音」即可；单击 Shift 切中英。
+  X11 暂无前端。
 
 ## 快速开始（开发）
 
@@ -44,8 +47,10 @@ cargo run -p ime-frontend-wayland -- --dict build/zh-rime-ice.ridx
 
 # 4) 无头 sway 端到端（不需要桌面会话）
 scripts/e2e-sway.sh
+scripts/e2e-ibus.sh     # 隔离 ibus-daemon：组件注册 → 引擎拉起 → 按键/点选信号
 scripts/e2e-chrome.sh   # Chromium/Wayland text-input-v3，需要 google-chrome + node
 scripts/e2e-mouse.sh    # 虚拟指针注入：悬停/点击/滚轮翻页
+scripts/e2e-launch-reliability.sh  # keymap 迟到竞态回归：反复冷启动全套件，默认 10 轮
 ```
 
 ## 主题与配置
@@ -63,7 +68,7 @@ crates/
   ime-core/            引擎接口与实现（不依赖显示/协议/GUI crate）
   ime-dict-tool/       离线词库转换（YAML → mmap 二进制）
   ime-frontend-wayland/ Wayland 前端（input-method-v2 + virtual keyboard）
-  ime-frontend-ibus/   IBus 前端（骨架，GNOME/KDE 用）
+  ime-frontend-ibus/   IBus 前端（GNOME/KDE 原生输入源，D-Bus engine）
   ime-ui/              主题 token / 布局 / tiny-skia + cosmic-text 渲染
   ime-preview/         离线预览与渲染基准
   ime-config/          TOML 配置、portal 配色、热重载
@@ -75,8 +80,10 @@ docs/                  phase-1..9 决策记录、安装、测试报告、预览�
 scripts/ci.sh          本地 CI：架构守卫 + fmt + clippy + test + 基准 + 红线
 scripts/package.sh     打 tarball / .deb / .pkg.tar.zst
 scripts/e2e-sway.sh    无头 sway 端到端（foot）
+scripts/e2e-ibus.sh    隔离 ibus-daemon 端到端（组件/引擎/按键/点选）
 scripts/e2e-chrome.sh  Chromium/Wayland text-input-v3 端到端
 scripts/e2e-mouse.sh   虚拟指针：悬停/点击/滚轮翻页
+scripts/e2e-launch-reliability.sh  冷启动可靠性回归（keymap 竞态）
 ```
 
 ## 体验红线

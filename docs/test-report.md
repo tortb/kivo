@@ -341,3 +341,124 @@ dist/rustime-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 1. LTO 尾部延迟：P999 由 100µs 升到 ~200µs（机器 load 3.7-5.3 下两次复测一致），仍在预算内 25 倍余量；若未来优化期观察到尾部分布恶化，可回退 default profile 对比。
 2. 「注销再登录/休眠恢复后自动可用」只在 unit 依赖关系层面确认，无真实会话回环验证。
 3. 0.2.0 版 dist 残留（旧 tar.gz/deb 由 package.sh 自动清理，旧目录/旧 pkg 需手动清，本次已清）。
+
+## 11. 阶段 4：真机测试与 Bug 狩猎（2026-12-05）
+
+全部场景在 headless sway 测试床上跑真实协议栈（独立 `XDG_RUNTIME_DIR`、常驻 `zwp_virtual_keyboard_v1` 虚拟键盘、foot raw 捕获上屏文本），每场景独立套件、互不共享状态。
+
+### 11.1 场景验收矩阵
+
+| 场景 | 途径 | 结果 |
+|---|---|---|
+| 快速打字 | `scripts/e2e-sway.sh` 第 11 步 | 人类节奏 200 轮逐条校验 **200/200**；洪峰 300 轮前端 **300/300** 全部处理且每次选词都产生提交请求；504 帧 P50 0.91ms / P99 1.12ms / max 1.28ms（16ms 红线的 7%） |
+| 30 分钟连续写作 | `/tmp/stage4/writing30.sh` | **PASS**：1800 秒 1378 轮中文随机混打（10 词随机、逐条校验上屏文本，失败 0）+ 55 轮 Shift 中英切换与数字小数（hello world / 2024.5，全对） |
+| 应用覆盖 | e2e-sway（foot）+ `scripts/e2e-gtk.sh`（GTK3）+ `scripts/e2e-chrome.sh`（Chrome 151） | 三应用全过：nihao→你好；翻页+部分上屏（Chrome 得『你好倪』） |
+| 状态切换 | e2e-sway 第 4/5/6/7/8/9/10 步 | 1.25×/1.5×/2× 缩放与 80% 屏宽上限、Shift 中英、Enter 上屏拼音、Backspace/Esc、主题热重载 light↔dark、失焦收窗+回焦恢复、双输出混合缩放——全过 |
+| 边界输入 | `/tmp/stage4/boundary.sh` | 超长拼音 30 字母、非法拼音 qqqq/vvvv/iixx/jj/kkkk、纯声母 zh、退格到空、同键连击 20——全过且进程未挂 |
+| 24 小时稳定 | `/tmp/stage4/soak.sh` | （进行中，完成后补记） |
+| 诊断包脱敏 | `/tmp/stage4/diag.sh` | **PASS**：20KB 包（system/build/IME 结构行），内置自检断言无 `preedit=`/候选文本 |
+
+### 11.2 问题表
+
+| # | 现象 | 复现 | 根因 | 修复 | 回归 |
+|---|---|---|---|---|---|
+| 1 | headless 套件冷启动偶发失败：IME 收不到 keymap，整轮重连 ×12 后以「等不到 keymap 事件」退出；sway 日志无异常 | 约 4/11 概率；headless sway + 虚拟键盘 keymap；连跑/并发时出现，单跑难复现 | 合成器把虚拟键盘 keymap 落进 seat 与 input-method grab 建立之间存在竞态；启动只同步等两轮 roundtrip，落空即 NoKeymap 整轮重连 | 提交 `1e502fc`：启动期给 keymap 2 秒宽限（每 100ms 一轮 roundtrip），宽限过了才交给外层重连 | `scripts/e2e-launch-reliability.sh`：修复前 ~4/11 失败；修复后串行 **10/10**、并行 3×3 **9/9** |
+
+### 11.3 24 小时浸泡
+
+（进行中，完成后补记：RSS/CPU/fd 走势、重启次数、输入校验轮数、逐小时帧与错误计数）
+
+### 11.4 诊断包
+
+- 采集对象：浸泡中的 IME 实例（真实长跑进程）——PID/RSS/fd 与系统负载、构建与词库/配置 sha256、IME 结构化行（frame、输出几何、主题切换、连接/重连、error/panic）。
+- 脱敏机制：只保留结构行；包内自检 grep 断言不出现 `preedit=`、候选文本或测试词，发现即删包失败。日志与诊断包不含用户输入内容（总 Spec 规则）。
+
+### 11.5 已知问题 / 未验证（阶段 4）
+
+1. foot 在洪峰下合并提交，应用侧回显 291/500 小于前端已处理数；这是合成器/应用侧行为，非前端丢键（前端 300/300 与提交请求断言通过）。
+2. 锁屏/休眠恢复：无头环境无法触发，未验证（延续 §10.5 第 2 条）。
+3. XWayland / Electron 应用：环境无对应客户端，未覆盖（Chrome 走 Wayland 原生路径）。
+
+## 12. 阶段 4b：IBus 前端（2026-12-11）
+
+目标：GNOME / KDE 原生输入源（Mutter 不实现 input-method-v2，GNOME 输入法栈是 IBus）。
+协议勘察与设计见 `docs/phase-4b-ibus.md`。
+
+### 12.1 交付
+
+- `crates/ime-frontend-ibus`：keymap（shift 已应用的 keysym 反查）、session（不吞键记账、
+  信号镜像去重）、setup（与 Wayland 同一套引擎装配）、variants（IBus 线上结构）、
+  service（zbus Factory/Engine/Service、总线地址发现、组件注册与 Ping 守护）、
+  main（`--ibus` / `--check` / `--xml`）。
+- 组件 XML 模板 `packaging/ibus/rustime.xml.in`；tarball / deb / Arch 三格式、
+  install.sh / uninstall.sh、PKGBUILD、deb `Recommends: ibus` 与 postinst 提示。
+- `tests/consistency.rs` 与 `scripts/e2e-ibus.sh`。
+
+### 12.2 验证结果
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 单测 | `cargo test -p ime-frontend-ibus` | 27 通过 |
+| 前端一致性（真实词库，80 个事件逐步逐字节） | `cargo test -p ime-frontend-ibus --test consistency` | 通过 |
+| 隔离 daemon E2E | `scripts/e2e-ibus.sh` | 8 项断言全过（组件注册 → daemon 自动拉起引擎 → n/i/space 的 preedit/lookup/commit → 面板点选「拟」） |
+| 包产物 | `scripts/package.sh` | deb/Arch 含 `ime-frontend-ibus` 与 `/usr/share/ibus/component/rustime.xml`；XML 解析校验通过 |
+| 全量门禁 | `scripts/ci.sh --quick` | fmt / clippy / test 全绿；延迟门禁两项红（见 12.3） |
+
+### 12.3 门禁红灯（已知项，不修，不重录基线）
+
+- `gate[debug] dict_mmap_open`：25.141µs → ~33–37µs（×1.32–1.48）。与阶段 3 §14.4
+  登记的是**同一项**（页缓存敏感的 38 MB `.ridx` 打开，同数值量级），本阶段未改
+  `dict.rs` / `mmap.rs` / 词库；D16 的 B 方案（连跑 k 次取各分位中位数）仍待决策。
+  当前系统负载 3.3–3.9（基线录制时 2.09），P50 仅差 4%（13.0µs vs 12.5µs），
+  劣化集中在 P99 尾部。
+- `gate[debug] latency_collector_overhead`：0.023µs → 0.034µs。绝对差 11ns，
+  纳秒级调度噪声，性质同上。
+
+按项目惯例红着记账：不改阈值、不 promote 基线、不摘场景。
+
+### 12.4 已知问题 / 未验证（4b）
+
+1. Ubuntu GNOME 真机验收未做：装 deb → 重新登录 → 输入源添加「RustIME 拼音」→
+   日常输入（等用户执行）。
+2. KDE Plasma 的 IBus 集成未验证。
+3. GNOME 原生候选窗由桌面渲染，样式与 Wayland 前端双胶囊不同（协议差异，非缺陷）。
+
+### 12.5 真机现场缺陷与修复（0.4.1，2026-12-11）
+
+用户在 Ubuntu GNOME 0.4.0 真机上报告三处异常，逐一定位并修复：
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| 单字母 `d` 无候选框 | 构建期 `initials_of` 只给 ≥2 音节词条建简拼键，单字没有 1 字母键；`initials_entries("d")` 无命中 | 构建期放开 1 字母简拼键（单字 1 个字母）；候选层单字母分支直查引用区补池。1 字母跨度**不进 lattice**（否则 `n` 的简拼边会活在 `ni` 里，把「你」的 span 记成 1，破坏已验收的 ni→你），只在 `refresh` 的候选层补池 |
+| `-`/`=`、PageUp/PageDown、面板翻页箭头全无反应 | 候选池被 `MAX_EDGES_PER_SPAN = 8` 限制成恰好一页（`yi` 958 条同音字只出 8 条边），根本没有第二页可翻；按键链路本身一直是通的 | 单音节整串在候选层按音节块补同音词条（`yi` 64 条 = 8 页）；只动候选展示，格子与搜索不动 |
+| GNOME 顶栏显示「鑫」 | GNOME 输入源指示器显示引擎 `symbol` 字段，`SYMBOL = "鑫"` 是占位符 | 改为 `"拼"`。指示器不区分中英是 GNOME 现状行为（不随引擎状态变） |
+
+补池使候选池首次达到 `MAX_CANDIDATES`，暴露既有 `Ranked::insert` 越界：满池时
+权重不超过末位的新条目插入下标顶到 64 以外（旧逻辑只挡了 `>=`，漏了更小的）。
+修复为 `full && weight <= weights[MAX-1] → 丢弃`。
+
+验证：新增 `crates/ime-core/tests/candidate_pool.rs` 3 个真实词库测试（单字母列出
+高频单字且可翻页、单音节整串多页、`ni→你` 不被 1 字母简拼劫持）；`consistency.rs`
+脚本扩展（`yi` 双翻页、`d`+空格）后仍逐字节一致；隔离 daemon 翻页探针
+（键盘 `-`/`=`、PageUp/PageDown、面板信号）全 PASS。真实词库 ime-cli：`d` 62 条、
+`yi` 64 条、`ni` 首选仍「你」，P50 85µs / P99 120µs。
+
+用户报告第 4 条「错字与拼音纠正不完善」待用户给出具体输入串（输入 + 期望 + 实际）
+再定位。
+
+### 12.6 真机现场缺陷与修复（0.4.2，2026-12-11）
+
+用户在 0.4.1 上反馈：按 Shift 切英文后拼音仍留在输入框、切换没有中英提示、
+候选词看不出高亮。
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| 组合 `ni` 时单击 Shift，preedit 仍显示 `ni` 且之后字母直通，拼音永久卡住 | `on_release` 只翻转 `chinese_mode` 后重发 preedit；session 层 `refresh_only` 去重后一个信号都不发，英文模式字母又全部直通，组合再无清理时机 | 切换时把已输入的原始拼音串原样上屏（`ni` → `ni`，Rime 同款语义）并 reset；空组合仍只切模式。session 增补 `UpdateAuxiliaryText` 信号转发 |
+| 中英切换无任何提示 | 切换不产生 UI 信号 | 切换瞬间发 `UpdateAuxiliaryText`("中文"/"英文", visible=true) 气泡，下一次按键自动隐藏；直通键也参与（`apply_output` 先于 consumed 检查处理 aux） |
+| 候选高亮"看不到" | 协议层核查：`UpdateLookupTable` 的 `cursor_pos`/`cursor_visible`/page_size 全部合规（Tab/ArrowDown 线上 0→1）；ibus Vala 面板与 GNOME JS popup 都按 `theme_selected_bg_color` 画选中项，Yaru/默认主题均有 :selected 样式 → 静态层面高亮应生效，属面板主题/观感问题，不能在引擎侧"修" | 0.4.2 不改进协议；待用户装包后复验（配合方向键移动高亮观察）。若仍不可见，下一手段：假 InputContext 在真实面板上弹候选窗取证 |
+
+验证：`crates/ime-core/tests/shift_switch.rs` 3 个真实词库回归（组合中 Shift 提交
+原串并清空、空组合只切模式、来回切换状态干净）；`consistency.rs` 插入组合中
+Shift 脚本后 Wayland/IBus 输出仍逐字节一致（含 `nih` 提交断言）；隔离 daemon 线上
+探针：Shift 单击 → `commits ['ni']`、preedit 清空、lookup 隐藏；假面板名抓包确认
+`UpdateAuxiliaryText("英文", true)` / `("", false)` 经 daemon 转发到面板。

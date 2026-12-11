@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.4.2] - 2026-12-11
+
+现场反馈修复（真机 GNOME/IBus 0.4.1 上观察到）：
+
+- 组合中单击 Shift 不再把拼音卡在输入框：切换时把已输入的原始拼音串原样
+  上屏（`ni` → `ni`）并清空组合与候选，再进入英文模式（与 Rime 的
+  "切换即上屏"一致，不吞键）。空组合时仍只切模式。
+- 中英切换现在有明确提示：切换瞬间通过 IBus `UpdateAuxiliaryText` 在候选窗
+  位置弹出「中文」/「英文」气泡，下一次按键自动消失；候选窗与输入框不再
+  出现"切了英文但拼音还挂着"的歧义状态。
+- 新增 `tests/shift_switch.rs` 真实词库回归：组合中 Shift 提交原串并清空、
+  空组合只切模式、来回切换后组合状态干净。
+- `tests/consistency.rs` 增加组合中 Shift 脚本，两前端逐字节比对继续保持。
+
+## [0.4.1] - 2026-12-11
+
+现场反馈修复（真机 GNOME/IBus 0.4.0 上观察到）：
+
+- 单字母输入（`d`、`y`…）现在直接列出该首字母的高频单字：构建期为单字
+  生成 1 字母简拼键，候选层按权重补池（不进 lattice，`ni→你` 等已验收路径
+  逐字节不变）。
+- 单音节整串（`yi`、`shi`…）候选不再止步于 8 条：候选层按音节块补同音词条，
+  `-`/`=`、PageUp/PageDown 与面板翻页箭头现在真正有页可翻。
+- 面板符号 `鑫` → `拼`（GNOME 顶栏输入源指示器显示的是引擎 symbol 字段）。
+- 顺带修复候选池满后 `Ranked::insert` 在"新词条权重不超过末位"时越界写
+  （旧池子从未满过，补池后首次暴露）。
+
+## [0.4.0] - 2026-12-11
+
+IBus 前端（`ime-frontend-ibus`，阶段 4b）：
+
+- 新增 IBus 引擎：GNOME/KDE 里作为原生输入源出现（组件 XML + D-Bus
+  Factory/Engine），候选由桌面渲染，单击 Shift 切中英；与 Wayland 前端共用
+  同一个 `ime-core`，`tests/consistency.rs` 对同一按键序列逐字节比对两前端输出。
+- 打包三格式新增 `ime-frontend-ibus` 与 `/usr/share/ibus/component/rustime.xml`；
+  `install.sh --prefix /usr` 安装组件；deb 增加 `Recommends: ibus` 与安装提示。
+- 新增 `scripts/e2e-ibus.sh`：隔离 ibus-daemon 的端到端（组件注册 → 引擎拉起 →
+  按键 preedit/lookup/commit → 面板点选候选）。
+- 文档：新增 `docs/phase-4b-ibus.md`；install.md 增加 GNOME（IBus 通道）章节。
+
 ## [0.3.0] - 2026-11-28
 
 配置 GUI 与前端体验：
