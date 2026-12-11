@@ -20,8 +20,8 @@ IBus 前端（`ime-frontend-ibus`）随 deb / Arch / `install.sh --prefix /usr`
 ### 2.1 通用 tarball
 
 ```sh
-tar xzf kivo-0.5.0-linux-x86_64.tar.gz
-cd kivo-0.5.0-linux-x86_64
+tar xzf kivo-0.5.1-linux-x86_64.tar.gz
+cd kivo-0.5.1-linux-x86_64
 ./install.sh --enable            # 装到 ~/.local，并启用 systemd user unit
 # 或：./install.sh --prefix /usr  # 系统级安装（需要 sudo，不自动启用）
 ```
@@ -31,9 +31,13 @@ cd kivo-0.5.0-linux-x86_64
 ### 2.2 Debian / Ubuntu
 
 ```sh
-sudo dpkg -i kivo_0.5.0_amd64.deb
+sudo dpkg -i kivo_0.5.1_amd64.deb
 sudo apt -f install              # 补依赖（libdbus-1-3 / libxkbcommon0 / wayland / libegl1 / libgl1）
 ```
+
+从旧 RustIME 升级：首次启动（输入法前端或设置窗口）会自动把
+`~/.config/rustime/theme.toml` 与 `~/.local/share/rustime/user.dict.tsv`
+复制到对应的 Kivo 目录；已有 Kivo 文件不会被覆盖，旧文件保留。
 
 装完后按会话二选一启用：
 
@@ -49,11 +53,11 @@ systemctl --user enable --now kivo.service
 
 ```sh
 # 直接安装 scripts/package.sh 产出的包（内容与 tarball/deb 同一份）
-sudo pacman -U kivo_0.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U kivo_0.5.1-1-x86_64.pkg.tar.zst
 
 # 或用 PKGBUILD 自己构建
 scripts/package.sh
-cp dist/kivo-0.5.0-linux-x86_64.tar.gz packaging/
+cp dist/kivo-0.5.1-linux-x86_64.tar.gz packaging/
 cd packaging && makepkg -si
 
 systemctl --user daemon-reload

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use eframe::egui;
 use ime_config::{DefaultMode, LogLevel, PunctuationStyle};
 use ime_settings::{
-    builtin_dict_info, load_user_dict, save_user_dict, user_dict_path, validate_user_word,
-    DictInfo, SettingsModel, UserWord,
+    builtin_dict_info, load_user_dict, migrate_legacy_user_dict, save_user_dict, user_dict_path,
+    validate_user_word, DictInfo, SettingsModel, UserWord,
 };
 
 fn main() -> eframe::Result {
@@ -66,6 +66,7 @@ impl SettingsApp {
                 false,
             )
         });
+        migrate_legacy_user_dict();
         let path = user_dict_path();
         let (user_words, user_dict_error) = match load_user_dict(&path) {
             Ok((words, warnings)) => (words, (!warnings.is_empty()).then(|| warnings.join("；"))),

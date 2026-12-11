@@ -20,6 +20,9 @@ pub const CONFIG_FILE_NAME: &str = "theme.toml";
 /// 用户词典文件名（位于 `$XDG_DATA_HOME/kivo/`）。
 pub const USER_DICT_FILE_NAME: &str = "user.dict.tsv";
 
+/// 更名前的应用目录；只用于一次性迁移旧用户词典。
+const LEGACY_APP_DIR: &str = "rustime";
+
 /// 一次配置加载的结果；失败时 `config` 是内置默认，`error` 给界面显示。
 #[derive(Clone, Debug)]
 pub struct SettingsModel {
@@ -171,15 +174,42 @@ pub fn builtin_dict_info() -> Option<DictInfo> {
     })
 }
 
-/// 用户词典路径（`$XDG_DATA_HOME/kivo/user.dict.tsv`）。
-#[must_use]
-pub fn user_dict_path() -> PathBuf {
+/// 用户数据目录（`$XDG_DATA_HOME`，缺省 `~/.local/share`）。
+fn data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("kivo")
-        .join(USER_DICT_FILE_NAME)
+}
+
+/// 用户词典路径（`$XDG_DATA_HOME/kivo/user.dict.tsv`）。
+#[must_use]
+pub fn user_dict_path() -> PathBuf {
+    data_home().join("kivo").join(USER_DICT_FILE_NAME)
+}
+
+/// 一次性迁移旧 RustIME 的用户词典（`<data>/rustime/user.dict.tsv`）。
+///
+/// Kivo 词典已存在时不覆盖；失败静默——旧文件原样保留。
+pub fn migrate_legacy_user_dict() {
+    let _ = migrate_legacy_user_dict_in(&data_home());
+}
+
+/// 目标缺失才复制；返回是否真的复制了。
+fn migrate_legacy_user_dict_in(home: &Path) -> std::io::Result<bool> {
+    let dest = home.join("kivo").join(USER_DICT_FILE_NAME);
+    if dest.is_file() {
+        return Ok(false);
+    }
+    let legacy = home.join(LEGACY_APP_DIR).join(USER_DICT_FILE_NAME);
+    if !legacy.is_file() {
+        return Ok(false);
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(&legacy, &dest)?;
+    Ok(true)
 }
 
 /// 用户词典的一条。`pinyin` 可以带空格（多音节）。
@@ -448,5 +478,30 @@ mod tests {
             ..ok
         };
         assert!(validate_user_word(&empty).is_err());
+    }
+
+    #[test]
+    fn legacy_rustime_user_dict_is_copied_once_without_overwrite() {
+        let dir = temp_dir("migrate-dict");
+        std::fs::create_dir_all(dir.join("rustime")).unwrap();
+        std::fs::write(dir.join("rustime/user.dict.tsv"), "你好\tni hao\t100\n").unwrap();
+
+        assert!(migrate_legacy_user_dict_in(&dir).unwrap(), "首次应复制");
+        let dest = dir.join("kivo/user.dict.tsv");
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "你好\tni hao\t100\n"
+        );
+
+        std::fs::write(dir.join("rustime/user.dict.tsv"), "覆盖\tfu gai\t1\n").unwrap();
+        assert!(
+            !migrate_legacy_user_dict_in(&dir).unwrap(),
+            "Kivo 词典已存在时不再迁移"
+        );
+        assert!(
+            std::fs::read_to_string(&dest).unwrap().contains("你好"),
+            "目标词典不能被旧文件覆盖"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

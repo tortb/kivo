@@ -269,6 +269,8 @@ pub const SYSTEM_CONFIG: &str = "/usr/share/kivo/theme.toml";
 pub const ETC_CONFIG: &str = "/etc/kivo/theme.toml";
 /// 应用名（XDG 目录、systemd unit、环境变量前缀都用它）。
 pub const APP_DIR: &str = "kivo";
+/// 更名前的应用目录；只用于一次性迁移旧用户数据。
+const LEGACY_APP_DIR: &str = "rustime";
 
 /// 一次配置加载的来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -650,10 +652,7 @@ pub fn candidate_paths() -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("KIVO_CONFIG") {
         out.push(PathBuf::from(path));
     }
-    if let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-    {
+    if let Some(base) = config_home() {
         out.push(base.join(APP_DIR).join("theme.toml"));
     }
     // 随可执行文件走的安装前缀（~/.local/bin → ~/.local/share/kivo，/usr/bin → /usr/share/kivo）。
@@ -670,18 +669,53 @@ pub fn candidate_paths() -> Vec<PathBuf> {
     out
 }
 
+/// 用户配置目录（`$XDG_CONFIG_HOME`，缺省 `~/.config`）。
+fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
 /// 用户配置路径（热重载主要盯它；不存在时也允许被创建）。
 #[must_use]
 pub fn user_config_path() -> PathBuf {
     if let Some(path) = std::env::var_os("KIVO_CONFIG") {
         return PathBuf::from(path);
     }
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    config_home()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(APP_DIR)
         .join("theme.toml")
+}
+
+/// 一次性迁移旧 RustIME 的用户配置（`<config>/rustime/theme.toml`）。
+///
+/// 只在未显式设置 `KIVO_CONFIG` 且 Kivo 用户配置不存在时复制；
+/// 失败静默——旧文件原样保留，按默认配置启动。
+fn migrate_legacy_user_config() {
+    if std::env::var_os("KIVO_CONFIG").is_some() {
+        return;
+    }
+    if let Some(home) = config_home() {
+        let _ = migrate_legacy_config_in(&home);
+    }
+}
+
+/// 目标缺失才复制；返回是否真的复制了（`Err` 是复制失败，调用方忽略）。
+fn migrate_legacy_config_in(home: &Path) -> std::io::Result<bool> {
+    let dest = home.join(APP_DIR).join("theme.toml");
+    if dest.is_file() {
+        return Ok(false);
+    }
+    let legacy = home.join(LEGACY_APP_DIR).join("theme.toml");
+    if !legacy.is_file() {
+        return Ok(false);
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(&legacy, &dest)?;
+    Ok(true)
 }
 
 /// 确保用户配置文件存在（不存在就用内置默认写一份），返回它的路径。
@@ -690,6 +724,7 @@ pub fn user_config_path() -> PathBuf {
 ///
 /// 目录建不出来或写文件失败。
 pub fn ensure_user_config() -> Result<PathBuf, String> {
+    migrate_legacy_user_config();
     let path = user_config_path();
     if path.is_file() {
         return Ok(path);
@@ -723,6 +758,7 @@ pub fn install_share(name: &str) -> Option<PathBuf> {
 ///
 /// 读文件失败或 TOML 非法。
 pub fn load() -> Result<Loaded, String> {
+    migrate_legacy_user_config();
     for path in candidate_paths() {
         if path.is_file() {
             return load_path(&path);
@@ -1092,6 +1128,48 @@ mod tests {
         assert!(watcher.poll().is_some());
         watcher.last_check = Instant::now() - Duration::from_secs(2);
         assert!(watcher.poll().is_none(), "同一个 mtime 只报一次");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_rustime_config_is_copied_once_without_overwrite() {
+        let dir = std::env::temp_dir().join(format!("kivo-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rustime")).unwrap();
+        std::fs::write(
+            dir.join("rustime/theme.toml"),
+            "version = 2\ninput = { page_size = 5 }\n",
+        )
+        .unwrap();
+
+        assert!(migrate_legacy_config_in(&dir).unwrap(), "首次应复制");
+        let dest = dir.join("kivo/theme.toml");
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "version = 2\ninput = { page_size = 5 }\n"
+        );
+
+        std::fs::write(dir.join("rustime/theme.toml"), "version = 2\n").unwrap();
+        assert!(
+            !migrate_legacy_config_in(&dir).unwrap(),
+            "已有 Kivo 配置时不再迁移"
+        );
+        assert!(
+            std::fs::read_to_string(&dest)
+                .unwrap()
+                .contains("page_size"),
+            "目标文件不能被旧文件覆盖"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_legacy_config_means_no_new_file() {
+        let dir = std::env::temp_dir().join(format!("kivo-migrate-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!migrate_legacy_config_in(&dir).unwrap());
+        assert!(!dir.join("kivo").exists(), "没有旧配置时不该创建目录");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

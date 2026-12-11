@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1] - 2026-12-11
+
+- 一次性迁移旧 RustIME 用户数据：首次启动（前端或设置进程）时，如果 Kivo
+  的配置/用户词典还不存在而旧文件存在，自动把
+  `~/.config/rustime/theme.toml` 与 `~/.local/share/rustime/user.dict.tsv`
+  复制到对应 Kivo 目录；已有 Kivo 文件绝不覆盖，旧文件原样保留。
+  显式指定 `KIVO_CONFIG` 时不做配置迁移。
+
 ## [0.5.0] - 2026-12-11
 
 项目更名为 **Kivo**（`kivo`）：
