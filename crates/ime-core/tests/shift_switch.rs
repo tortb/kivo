@@ -101,6 +101,48 @@ fn shift_tap_with_empty_composition_only_switches_mode() {
     assert_eq!(engine.mode(), InputMode::Chinese);
 }
 
+/// 按住 Shift 打大写英文：Shift 属于组合路径，松开后必须留在英文模式；
+/// 之后单独单击 Shift 仍要能正常切换（标志位要复位干净）。
+#[test]
+fn shift_letter_chord_does_not_toggle_mode() {
+    let Some(path) = real_dict() else {
+        println!("未验证：build/zh-rime-ice.ridx 不存在，跳过 Shift 切换用例");
+        return;
+    };
+    let dict = Dict::open(&path).expect("词库可打开");
+    let prefixes = KeyPrefixes::from_dict(&dict).expect("前缀集合可构建");
+    let mut engine = engine(&dict, &prefixes);
+
+    shift_tap(&mut engine, 0);
+    assert_eq!(engine.mode(), InputMode::English);
+
+    engine.process_key(KeyEvent::press(
+        Key::BareModifier(BareModifier::Shift),
+        Modifiers::SHIFT,
+        10,
+    ));
+    let passed = engine.process_key(KeyEvent::press(Key::Letter('k'), Modifiers::SHIFT, 11));
+    assert!(!passed.consumed, "英文模式下大写字母必须交还应用");
+    engine.process_key(KeyEvent::release(Key::Letter('k'), Modifiers::SHIFT, 12));
+    engine.process_key(KeyEvent::release(
+        Key::BareModifier(BareModifier::Shift),
+        Modifiers::NONE,
+        13,
+    ));
+    assert_eq!(
+        engine.mode(),
+        InputMode::English,
+        "Shift+字母是组合，松开 Shift 不得触发单击切换"
+    );
+
+    shift_tap(&mut engine, 20);
+    assert_eq!(
+        engine.mode(),
+        InputMode::Chinese,
+        "组合结束后单击 Shift 仍要能切回中文"
+    );
+}
+
 /// 组合中 Shift 后英文模式不残留：切回中文再输入，组合从零开始。
 #[test]
 fn composing_state_is_clean_after_switch_back() {

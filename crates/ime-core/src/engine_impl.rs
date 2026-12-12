@@ -376,6 +376,11 @@ impl ImeEngine for PinyinEngine<'_> {
 
 impl PinyinEngine<'_> {
     fn handle_key(&mut self, ev: KeyEvent) -> EngineOutput {
+        // 任何非 Shift 键（按下或抬起）都说明这次 Shift 处于组合路径上：
+        // 按住 Shift 打大写英文、Ctrl+Shift 快捷键，松开时都不能误切中英。
+        if !matches!(ev.key, Key::BareModifier(BareModifier::Shift)) {
+            self.shift_alone = false;
+        }
         // 带动作修饰键的组合、以及英文模式，一概交还应用。
         if ev.mods.has_action_modifier() {
             return EngineOutput::passthrough();
@@ -389,8 +394,6 @@ impl PinyinEngine<'_> {
         if !self.chinese_mode {
             return EngineOutput::passthrough();
         }
-        // 只有这里之后的分支才算"引擎真的处理了这个键"。
-        self.shift_alone = false;
         let composing = !self.input.is_empty();
         match ev.key {
             Key::Letter(c) => self.push_letter(c),

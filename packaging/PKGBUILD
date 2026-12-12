@@ -6,7 +6,7 @@
 #
 # 这里安装的是已经过测试的 release 产物（含词库/字体/图标），不重复编译引擎。
 pkgname=kivo
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc="Rust 编写的 Linux 中文拼音输入法（Wayland input-method-v2 前端，双胶囊候选窗）"
 arch=('x86_64')

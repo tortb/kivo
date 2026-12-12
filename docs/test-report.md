@@ -462,3 +462,20 @@ dist/kivo-0.2.0-1-x86_64.pkg.tar.zst      34 MB（35,033,361 B）
 Shift 脚本后 Wayland/IBus 输出仍逐字节一致（含 `nih` 提交断言）；隔离 daemon 线上
 探针：Shift 单击 → `commits ['ni']`、preedit 清空、lookup 隐藏；假面板名抓包确认
 `UpdateAuxiliaryText("英文", true)` / `("", false)` 经 daemon 转发到面板。
+
+### 12.7 Shift 组合误切中英修复（0.5.2，2026-12-12）
+
+用户反馈：按住 Shift 输入英文（大写字母）时会被切回中文。
+
+根因：`handle_key` 只在中文模式且按键进入引擎处理分支时才清 `shift_alone`；
+英文模式下字母在清理之前就 passthrough 返回，标志保持为真，松开 Shift 命中
+「单击」判定误切中文。Ctrl/Alt 组合键同理绕过早退分支。
+
+修复：`handle_key` 入口对任何非 Shift 键事件（按下或抬起）先清 `shift_alone`，
+只有裸 Shift 自身的 press/release 参与单击判定；组合中的 Shift 一律不再触发切换。
+
+验证：新增 `shift_letter_chord_does_not_toggle_mode`（英文模式 Shift+K 直通、
+松开不切换、随后单击 Shift 仍能切回）；IBus E2E 增第三段（探针 `SetCapabilities`
+必须含 `AUXILIARY_TEXT` 位，否则 daemon 不转发 aux 信号）：单击 Shift → aux「英文」，
+Shift+A 直通且松开后无「中文」，再单击 → aux「中文」；全量 workspace 测试、
+clippy `-D warnings`、fmt 均通过。

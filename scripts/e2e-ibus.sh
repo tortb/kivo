@@ -164,6 +164,48 @@ conn.emit_signal(None, "/org/freedesktop/IBus/Panel",
 rec2.wait()
 ok(rec2.commits() == ["\u62df"], f"面板点选上屏 == 拟（实际 {rec2.commits()}）")
 
+# 第三段：Shift 单击切英文后，按住 Shift 打大写字母（Shift+A），
+# 松开 Shift 不得误切回中文；之后再单击 Shift 仍能正常切回。
+ctx3 = open_context("e2e-shift-chord")
+rec3 = Recorder(ctx3)
+# 15 = PREEDIT_TEXT | AUXILIARY_TEXT | LOOKUP_TABLE | FOCUS；
+# 客户端不声明 AUXILIARY_TEXT（1<<1）时 daemon 不会转发 aux 信号。
+call(BUS, ctx3, CTX_IFACE, "SetCapabilities", GLib.Variant("(u)", (15,)))
+call(BUS, ctx3, CTX_IFACE, "FocusIn", None)
+
+RELEASE = 1 << 30
+SHIFT = 1 << 0
+
+def key_event(keyval, state=0):
+    return call(BUS, ctx3, CTX_IFACE, "ProcessKeyEvent",
+                GLib.Variant("(uuu)", (keyval, 0, state))).unpack()[0]
+
+def aux_texts(start=0):
+    return [p[0][2] for (n, p) in rec3.signals[start:]
+            if n == "UpdateAuxiliaryText"]
+
+key_event(0xffe1)                 # Shift 按下
+key_event(0xffe1, RELEASE)        # Shift 松开 → 切英文
+rec3.wait()
+ok(aux_texts()[-1:] == ["\u82f1\u6587"],
+   f"单击 Shift 切到英文（实际 {aux_texts()}）")
+
+mark = len(rec3.signals)
+key_event(0xffe1)                 # 按住 Shift
+passed = key_event(0x41, SHIFT)   # Shift+A（大写 A）
+ok(not passed, "英文模式下 Shift+A 必须交还应用")
+key_event(0x41, RELEASE | SHIFT)
+key_event(0xffe1, RELEASE)        # 松开 Shift
+rec3.wait()
+ok("\u4e2d\u6587" not in aux_texts(mark),
+   f"Shift+字母后松开不得切回中文（实际 {aux_texts(mark)}）")
+
+key_event(0xffe1)
+key_event(0xffe1, RELEASE)
+rec3.wait()
+ok(aux_texts()[-1:] == ["\u4e2d\u6587"],
+   f"组合之后单击 Shift 仍能切回中文（实际 {aux_texts()}）")
+
 sys.exit(1 if failures else 0)
 PY
 
